@@ -158,4 +158,127 @@ class SchemaEvolutionTests {
 		assertThat(error.message()).isEqualTo("Not found");
 	}
 
+	// -----------------------------------------------------------------------
+	// SEP-2549 — optional ttlMs / cacheScope on cacheable results
+	// -----------------------------------------------------------------------
+
+	@Test
+	void listToolsResultDeserializesWithoutTtlFields() throws IOException {
+		McpSchema.ListToolsResult result = mapper.readValue("""
+				{"tools":[]}""", McpSchema.ListToolsResult.class);
+		assertThat(result.ttlMs()).isNull();
+		assertThat(result.cacheScope()).isNull();
+	}
+
+	@Test
+	void listToolsResultOmitsNullTtlFields() throws IOException {
+		String json = mapper.writeValueAsString(McpSchema.ListToolsResult.builder(List.of()).build());
+		assertThat(json).doesNotContain("ttlMs");
+		assertThat(json).doesNotContain("cacheScope");
+	}
+
+	@Test
+	void listToolsResultWithTtlFieldsToleratesUnknownFields() throws IOException {
+		McpSchema.ListToolsResult result = mapper.readValue("""
+				{"tools":[],"ttlMs":300000,"cacheScope":"public","futureField":42}""", McpSchema.ListToolsResult.class);
+		assertThat(result.ttlMs()).isEqualTo(300000L);
+		assertThat(result.cacheScope()).isEqualTo("public");
+	}
+
+	@Test
+	void listPromptsResultDeserializesWithoutTtlFields() throws IOException {
+		McpSchema.ListPromptsResult result = mapper.readValue("""
+				{"prompts":[]}""", McpSchema.ListPromptsResult.class);
+		assertThat(result.ttlMs()).isNull();
+		assertThat(result.cacheScope()).isNull();
+	}
+
+	@Test
+	void listPromptsResultOmitsNullTtlFields() throws IOException {
+		String json = mapper.writeValueAsString(McpSchema.ListPromptsResult.builder(List.of()).build());
+		assertThat(json).doesNotContain("ttlMs");
+		assertThat(json).doesNotContain("cacheScope");
+	}
+
+	@Test
+	void listPromptsResultWithTtlFieldsToleratesUnknownFields() throws IOException {
+		McpSchema.ListPromptsResult result = mapper.readValue("""
+				{"prompts":[],"ttlMs":0,"cacheScope":"private","futureField":true}""",
+				McpSchema.ListPromptsResult.class);
+		assertThat(result.ttlMs()).isEqualTo(0L);
+		assertThat(result.cacheScope()).isEqualTo("private");
+	}
+
+	@Test
+	void listResourcesResultDeserializesWithoutTtlFields() throws IOException {
+		McpSchema.ListResourcesResult result = mapper.readValue("""
+				{"resources":[]}""", McpSchema.ListResourcesResult.class);
+		assertThat(result.ttlMs()).isNull();
+		assertThat(result.cacheScope()).isNull();
+	}
+
+	@Test
+	void listResourcesResultOmitsNullTtlFields() throws IOException {
+		String json = mapper.writeValueAsString(McpSchema.ListResourcesResult.builder(List.of()).build());
+		assertThat(json).doesNotContain("ttlMs");
+		assertThat(json).doesNotContain("cacheScope");
+	}
+
+	@Test
+	void listResourcesResultWithTtlFieldsToleratesUnknownFields() throws IOException {
+		McpSchema.ListResourcesResult result = mapper.readValue("""
+				{"resources":[],"ttlMs":60000,"cacheScope":"private","futureField":"x"}""",
+				McpSchema.ListResourcesResult.class);
+		assertThat(result.ttlMs()).isEqualTo(60000L);
+		assertThat(result.cacheScope()).isEqualTo("private");
+	}
+
+	@Test
+	void listResourceTemplatesResultDeserializesWithoutTtlFields() throws IOException {
+		McpSchema.ListResourceTemplatesResult result = mapper.readValue("""
+				{"resourceTemplates":[]}""", McpSchema.ListResourceTemplatesResult.class);
+		assertThat(result.ttlMs()).isNull();
+		assertThat(result.cacheScope()).isNull();
+	}
+
+	@Test
+	void listResourceTemplatesResultOmitsNullTtlFields() throws IOException {
+		String json = mapper.writeValueAsString(McpSchema.ListResourceTemplatesResult.builder(List.of()).build());
+		assertThat(json).doesNotContain("ttlMs");
+		assertThat(json).doesNotContain("cacheScope");
+	}
+
+	@Test
+	void listResourceTemplatesResultWithTtlFieldsToleratesUnknownFields() throws IOException {
+		McpSchema.ListResourceTemplatesResult result = mapper.readValue("""
+				{"resourceTemplates":[],"ttlMs":86400000,"cacheScope":"public","futureField":{}}""",
+				McpSchema.ListResourceTemplatesResult.class);
+		assertThat(result.ttlMs()).isEqualTo(86400000L);
+		assertThat(result.cacheScope()).isEqualTo("public");
+	}
+
+	@Test
+	void readResourceResultDeserializesWithoutTtlFields() throws IOException {
+		McpSchema.ReadResourceResult result = mapper.readValue("""
+				{"contents":[]}""", McpSchema.ReadResourceResult.class);
+		assertThat(result.ttlMs()).isNull();
+		assertThat(result.cacheScope()).isNull();
+	}
+
+	@Test
+	void readResourceResultOmitsNullTtlFields() throws IOException {
+		String json = mapper.writeValueAsString(McpSchema.ReadResourceResult.builder(List.of()).build());
+		assertThat(json).doesNotContain("ttlMs");
+		assertThat(json).doesNotContain("cacheScope");
+	}
+
+	@Test
+	void readResourceResultWithTtlFieldsToleratesUnknownFields() throws IOException {
+		McpSchema.ReadResourceResult result = mapper.readValue("""
+				{"contents":[],"ttlMs":5000,"cacheScope":"private","futureField":[1,2]}""",
+				McpSchema.ReadResourceResult.class);
+		assertThat(result.ttlMs()).isEqualTo(5000L);
+		assertThat(result.cacheScope()).isEqualTo("private");
+	}
+
 }

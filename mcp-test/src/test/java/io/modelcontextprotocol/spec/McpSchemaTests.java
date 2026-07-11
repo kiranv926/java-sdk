@@ -671,6 +671,101 @@ public class McpSchemaTests {
 							{"prompts":[{"name":"prompt1","title":"First prompt","description":"First prompt","arguments":[{"name":"arg","title":"Argument","description":"An argument","required":true}]},{"name":"prompt2","title":"Second prompt","description":"Second prompt","arguments":[]}],"nextCursor":"next-cursor"}"""));
 	}
 
+	// --- SEP-2549 ttlMs / cacheScope tests ---
+
+	@Test
+	void testListToolsResultWithTtlAndCacheScope() throws Exception {
+		McpSchema.ListToolsResult result = McpSchema.ListToolsResult.builder(Collections.emptyList())
+			.nextCursor("next-cursor")
+			.ttlMs(300000L)
+			.cacheScope("public")
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(result);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(json("""
+					{"tools":[],"nextCursor":"next-cursor","ttlMs":300000,"cacheScope":"public"}"""));
+
+		McpSchema.ListToolsResult deserialized = JSON_MAPPER.readValue(value, McpSchema.ListToolsResult.class);
+		assertThat(deserialized).isEqualTo(result);
+	}
+
+	@Test
+	void testListPromptsResultWithTtlAndCacheScope() throws Exception {
+		McpSchema.ListPromptsResult result = McpSchema.ListPromptsResult.builder(Collections.emptyList())
+			.ttlMs(0L)
+			.cacheScope("private")
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(result);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(json("""
+					{"prompts":[],"ttlMs":0,"cacheScope":"private"}"""));
+
+		McpSchema.ListPromptsResult deserialized = JSON_MAPPER.readValue(value, McpSchema.ListPromptsResult.class);
+		assertThat(deserialized).isEqualTo(result);
+	}
+
+	@Test
+	void testListResourcesResultWithTtlAndCacheScope() throws Exception {
+		McpSchema.ListResourcesResult result = McpSchema.ListResourcesResult.builder(Collections.emptyList())
+			.ttlMs(60000L)
+			.cacheScope("private")
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(result);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(json("""
+					{"resources":[],"ttlMs":60000,"cacheScope":"private"}"""));
+
+		McpSchema.ListResourcesResult deserialized = JSON_MAPPER.readValue(value, McpSchema.ListResourcesResult.class);
+		assertThat(deserialized).isEqualTo(result);
+	}
+
+	@Test
+	void testListResourceTemplatesResultWithTtlAndCacheScope() throws Exception {
+		McpSchema.ListResourceTemplatesResult result = McpSchema.ListResourceTemplatesResult
+			.builder(Collections.emptyList())
+			.ttlMs(86400000L)
+			.cacheScope("public")
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(result);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(json("""
+					{"resourceTemplates":[],"ttlMs":86400000,"cacheScope":"public"}"""));
+
+		McpSchema.ListResourceTemplatesResult deserialized = JSON_MAPPER.readValue(value,
+				McpSchema.ListResourceTemplatesResult.class);
+		assertThat(deserialized).isEqualTo(result);
+	}
+
+	@Test
+	void testReadResourceResultWithTtlAndCacheScope() throws Exception {
+		McpSchema.ReadResourceResult result = McpSchema.ReadResourceResult.builder(Collections.emptyList())
+			.ttlMs(5000L)
+			.cacheScope("private")
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(result);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(json("""
+					{"contents":[],"ttlMs":5000,"cacheScope":"private"}"""));
+
+		McpSchema.ReadResourceResult deserialized = JSON_MAPPER.readValue(value, McpSchema.ReadResourceResult.class);
+		assertThat(deserialized).isEqualTo(result);
+	}
+
 	@Test
 	void testGetPromptRequest() throws Exception {
 		Map<String, Object> arguments = new HashMap<>();
