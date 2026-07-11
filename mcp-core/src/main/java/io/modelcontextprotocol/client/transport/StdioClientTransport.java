@@ -44,6 +44,8 @@ public class StdioClientTransport implements McpClientTransport {
 
 	private static final Logger logger = LoggerFactory.getLogger(StdioClientTransport.class);
 
+	private static final byte[] MESSAGE_DELIMITER = "\n".getBytes(StandardCharsets.UTF_8);
+
 	// @formatter:off
 	private static final Set<Integer> EXIT_SUCCESS_CODES = Set.of(
 			0,   // success
@@ -303,17 +305,27 @@ public class StdioClientTransport implements McpClientTransport {
 			.handle((message, s) -> {
 				if (message != null && !isClosing) {
 					try {
-						String jsonMessage = jsonMapper.writeValueAsString(message);
-						// Escape any embedded newlines in the JSON message as per spec:
+						byte[] messageBytes = jsonMapper.writeValueAsBytes(message);
+						// Spec-compliant JSON serializers escape control characters
+						// inside
+						// strings (a newline becomes the two characters '\' and 'n'), so
+						// the serialized form normally contains no raw line breaks. Scan
+						// cheaply and only escape when a non-standard mapper emitted
+						// them,
+						// as per the spec:
 						// https://spec.modelcontextprotocol.io/specification/basic/transports/#stdio
 						// - Messages are delimited by newlines, and MUST NOT contain
 						// embedded newlines.
-						jsonMessage = jsonMessage.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n");
+						if (containsLineBreak(messageBytes)) {
+							String jsonMessage = new String(messageBytes, StandardCharsets.UTF_8);
+							jsonMessage = jsonMessage.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n");
+							messageBytes = jsonMessage.getBytes(StandardCharsets.UTF_8);
+						}
 
 						var os = this.process.getOutputStream();
 						synchronized (os) {
-							os.write(jsonMessage.getBytes(StandardCharsets.UTF_8));
-							os.write("\n".getBytes(StandardCharsets.UTF_8));
+							os.write(messageBytes);
+							os.write(MESSAGE_DELIMITER);
 							os.flush();
 						}
 						s.next(message);
@@ -323,6 +335,22 @@ public class StdioClientTransport implements McpClientTransport {
 					}
 				}
 			}));
+	}
+
+	/**
+	 * Checks whether the given UTF-8 encoded bytes contain a raw line break (LF or CR).
+	 * Safe on UTF-8 input since continuation bytes of multi-byte sequences are always
+	 * greater than or equal to 0x80.
+	 * @param bytes the UTF-8 encoded bytes to scan
+	 * @return true if the bytes contain a raw {@code \n} or {@code \r} byte
+	 */
+	private static boolean containsLineBreak(byte[] bytes) {
+		for (byte b : bytes) {
+			if (b == '\n' || b == '\r') {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	protected void handleOutbound(Function<Flux<JSONRPCMessage>, Flux<JSONRPCMessage>> outboundConsumer) {

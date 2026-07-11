@@ -43,6 +43,8 @@ public class StdioServerTransportProvider implements McpServerTransportProvider 
 
 	private static final Logger logger = LoggerFactory.getLogger(StdioServerTransportProvider.class);
 
+	private static final byte[] MESSAGE_DELIMITER = "\n".getBytes(StandardCharsets.UTF_8);
+
 	private final McpJsonMapper jsonMapper;
 
 	private final InputStream inputStream;
@@ -79,6 +81,22 @@ public class StdioServerTransportProvider implements McpServerTransportProvider 
 		this.jsonMapper = jsonMapper;
 		this.inputStream = inputStream;
 		this.outputStream = outputStream;
+	}
+
+	/**
+	 * Checks whether the given UTF-8 encoded bytes contain a raw line break (LF or CR).
+	 * Safe on UTF-8 input since continuation bytes of multi-byte sequences are always
+	 * greater than or equal to 0x80.
+	 * @param bytes the UTF-8 encoded bytes to scan
+	 * @return true if the bytes contain a raw {@code \n} or {@code \r} byte
+	 */
+	private static boolean containsLineBreak(byte[] bytes) {
+		for (byte b : bytes) {
+			if (b == '\n' || b == '\r') {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	@Override
@@ -263,13 +281,21 @@ public class StdioServerTransportProvider implements McpServerTransportProvider 
 				 .handle((message, sink) -> {
 					 if (message != null && !isClosing.get()) {
 						 try {
-							 String jsonMessage = jsonMapper.writeValueAsString(message);
-							 // Escape any embedded newlines in the JSON message as per spec
-							 jsonMessage = jsonMessage.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n");
-	
+							 byte[] messageBytes = jsonMapper.writeValueAsBytes(message);
+							 // Spec-compliant JSON serializers escape control characters inside
+							 // strings (a newline becomes the two characters '\' and 'n'), so the
+							 // serialized form normally contains no raw line breaks. Scan cheaply
+							 // and only escape when a non-standard mapper emitted them, since
+							 // messages MUST NOT contain embedded newlines as per the spec.
+							 if (containsLineBreak(messageBytes)) {
+								 String jsonMessage = new String(messageBytes, StandardCharsets.UTF_8);
+								 jsonMessage = jsonMessage.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n");
+								 messageBytes = jsonMessage.getBytes(StandardCharsets.UTF_8);
+							 }
+
 							 synchronized (outputStream) {
-								 outputStream.write(jsonMessage.getBytes(StandardCharsets.UTF_8));
-								 outputStream.write("\n".getBytes(StandardCharsets.UTF_8));
+								 outputStream.write(messageBytes);
+								 outputStream.write(MESSAGE_DELIMITER);
 								 outputStream.flush();
 							 }
 							 sink.next(message);
