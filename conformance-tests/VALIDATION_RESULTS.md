@@ -4,7 +4,7 @@
 
 **Server Tests (active suite):** 44/44 passed (31 scenarios, 100%)
 **Server Tests (spec 2025-11-25):** 4/4 passed — SEP-1613 `json-schema-2020-12` scenario ✨
-**Client Tests:** 3/4 scenarios passed (9/10 checks passed)
+**Client Tests:** 4/4 scenarios passed (10/10 checks passed)
 **Auth Tests:** 15/15 scenarios fully passing (195 passed, 0 failed, 0 warnings, 100% scenarios, 100% checks)
 
 ## Server Test Results
@@ -29,20 +29,15 @@
 
 ## Client Test Results
 
-### Passing (3/4 scenarios, 9/10 checks)
+### Passing (4/4 scenarios, 10/10 checks)
 
 - **initialize (1/1):** Protocol negotiation, clientInfo, capabilities
 - **tools_call (1/1):** Tool discovery and invocation
 - **elicitation-sep1034-client-defaults (5/5):** Default values for string, integer, number, enum, boolean
-
-### Partially Passing (1/4 scenarios, 1/2 checks)
-
-- **sse-retry (1/2 + 1 warning):**
+- **sse-retry (3/3):** ✨
   - ✅ Reconnects after stream closure
-  - ❌ Does not respect retry timing
-  - ⚠️ Does not send Last-Event-ID header (SHOULD requirement)
-
-**Issue:** Client treats `retry:` SSE field as invalid instead of parsing it for reconnection timing.
+  - ✅ Respects `retry:` field timing before reconnecting
+  - ✅ Sends Last-Event-ID header on reconnection (SHOULD requirement)
 
 ## Auth Test Results (Spring HTTP Client)
 
@@ -70,7 +65,7 @@ Uses the `client-spring-http-client` module with Spring Security OAuth2 and the 
 
 ## Known Limitations
 
-1. **Client SSE Retry:** Client doesn't parse or respect the `retry:` field, reconnects immediately, and doesn't send Last-Event-ID header
+None currently tracked.
 
 ## Running Tests
 
@@ -126,5 +121,4 @@ npx @modelcontextprotocol/conformance@0.1.15 client \
 
 ## Recommendations
 
-### High Priority
-1. Fix client SSE retry field handling in `HttpClientStreamableHttpTransport`
+None currently tracked.
