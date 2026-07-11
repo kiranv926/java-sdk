@@ -4,6 +4,8 @@
 
 package io.modelcontextprotocol.spec;
 
+import java.util.List;
+
 import reactor.core.publisher.Mono;
 
 /**
@@ -65,5 +67,18 @@ public interface McpStreamableServerTransportProvider extends McpServerTransport
 	 * @return a {@link Mono} that completes when the connections have been closed.
 	 */
 	Mono<Void> closeGracefully();
+
+	/**
+	 * Returns the protocol versions supported by this transport provider. The Streamable
+	 * HTTP transport was introduced in the <code>2025-03-26</code> protocol revision, so
+	 * earlier versions (e.g. <code>2024-11-05</code>, which defines the deprecated HTTP
+	 * with SSE transport) are not advertised.
+	 * @return the supported protocol versions
+	 */
+	@Override
+	default List<String> protocolVersions() {
+		return List.of(ProtocolVersions.MCP_2025_03_26, ProtocolVersions.MCP_2025_06_18,
+				ProtocolVersions.MCP_2025_11_25);
+	}
 
 }
