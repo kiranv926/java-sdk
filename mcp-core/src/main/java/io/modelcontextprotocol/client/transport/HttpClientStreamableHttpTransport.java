@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -130,6 +131,13 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 
 	private final AtomicReference<McpTransportSession<Disposable>> activeSession = new AtomicReference<>();
 
+	/**
+	 * The reconnection time instructed by the server via the SSE "retry:" field. When
+	 * present, reconnect attempts wait for this duration before establishing the
+	 * connection, as required by the SSE specification.
+	 */
+	private final AtomicReference<Duration> serverInstructedReconnectionTime = new AtomicReference<>();
+
 	private final AtomicReference<Function<Mono<McpSchema.JSONRPCMessage>, Mono<McpSchema.JSONRPCMessage>>> handler = new AtomicReference<>();
 
 	private final AtomicReference<Consumer<Throwable>> exceptionHandler = new AtomicReference<>();
@@ -242,6 +250,39 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 		});
 	}
 
+	/**
+	 * Records the reconnection time instructed by the server via the SSE "retry:" field,
+	 * if present on the given event.
+	 * @param sseEvent the SSE event to inspect
+	 */
+	private void trackReconnectionTime(ResponseSubscribers.SseEvent sseEvent) {
+		Long retryMs = sseEvent.retry();
+		if (retryMs != null) {
+			logger.debug("Server instructed an SSE reconnection time of {}ms", retryMs);
+			this.serverInstructedReconnectionTime.set(Duration.ofMillis(retryMs));
+		}
+	}
+
+	/**
+	 * Re-establishes a stream connection, honoring the server-instructed reconnection
+	 * time (SSE "retry:" field) if one was received. When the server has not specified a
+	 * reconnection time, the connection is re-established immediately, preserving the
+	 * previous behavior.
+	 * @param stream the stream to resume, using the last observed event id
+	 * @return a {@link Mono} emitting the connection {@link Disposable}
+	 */
+	private Mono<Disposable> reconnectAfterServerInstructedDelay(McpTransportStream<Disposable> stream) {
+		return Mono.defer(() -> {
+			Duration delay = this.serverInstructedReconnectionTime.get();
+			if (delay == null || delay.isZero()) {
+				return this.reconnect(stream);
+			}
+			logger.debug("Delaying reconnect of stream {} by {} as instructed by the server",
+					stream != null ? stream.streamId() : null, delay);
+			return this.reconnect(stream).delaySubscription(delay);
+		});
+	}
+
 	private Mono<Disposable> reconnect(McpTransportStream<Disposable> stream) {
 		return Mono.deferContextual(ctx -> {
 			var rh = this.handler.get();
@@ -264,6 +305,9 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 			else {
 				logger.debug("Reconnecting with no prior stream");
 			}
+
+			final McpTransportStream<Disposable> connectionStream = stream != null ? stream
+					: new DefaultMcpTransportStream<>(this.resumableStreams, this::reconnectAfterServerInstructedDelay);
 
 			final AtomicReference<Disposable> disposableRef = new AtomicReference<>();
 
@@ -323,18 +367,22 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 											+ statusCode));
 						}
 						else if (statusCode >= 200 && statusCode < 300) {
-							if (MESSAGE_EVENT_TYPE.equals(sseResponseEvent.sseEvent().event())) {
-								String data = sseResponseEvent.sseEvent().data();
-								// Per 2025-11-25 spec (SEP-1699), servers may
-								// send SSE events
-								// with empty data to prime the client for
-								// reconnection.
-								// Skip these events as they contain no JSON-RPC
-								// message.
-								if (data == null || data.isBlank()) {
-									logger.debug("Skipping SSE event with empty data (stream primer)");
-									return Flux.empty();
-								}
+							var sseEvent = sseResponseEvent.sseEvent();
+							this.trackReconnectionTime(sseEvent);
+							String data = sseEvent.data();
+							// Per 2025-11-25 spec (SEP-1699), servers may send SSE
+							// events with empty data to prime the client for
+							// reconnection. They carry no JSON-RPC message, but their
+							// event id is recorded so that a reconnect resumes the
+							// stream using the Last-Event-ID header.
+							if (data == null || data.isBlank()) {
+								logger.debug("Received SSE event with empty data (stream primer) with id {}",
+										sseEvent.id());
+								Tuple2<Optional<String>, Iterable<McpSchema.JSONRPCMessage>> idWithoutMessages = Tuples
+									.of(Optional.ofNullable(sseEvent.id()), List.of());
+								return Flux.from(connectionStream.consumeSseStream(Flux.just(idWithoutMessages)));
+							}
+							if (MESSAGE_EVENT_TYPE.equals(sseEvent.event())) {
 								try {
 									// We don't support batching ATM and probably
 									// won't since the next version considers
@@ -343,13 +391,11 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 										.deserializeJsonRpcMessage(this.jsonMapper, data);
 
 									Tuple2<Optional<String>, Iterable<McpSchema.JSONRPCMessage>> idWithMessages = Tuples
-										.of(Optional.ofNullable(sseResponseEvent.sseEvent().id()), List.of(message));
+										.of(Optional.ofNullable(sseEvent.id()), List.of(message));
 
-									McpTransportStream<Disposable> sessionStream = stream != null ? stream
-											: new DefaultMcpTransportStream<>(this.resumableStreams, this::reconnect);
-									logger.debug("Connected stream {}", sessionStream.streamId());
+									logger.debug("Connected stream {}", connectionStream.streamId());
 
-									return Flux.from(sessionStream.consumeSseStream(Flux.just(idWithMessages)));
+									return Flux.from(connectionStream.consumeSseStream(Flux.just(idWithMessages)));
 
 								}
 								catch (IOException ioException) {
@@ -358,7 +404,7 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 								}
 							}
 							else {
-								logger.debug("Received SSE event with type: {}", sseResponseEvent.sseEvent());
+								logger.debug("Received SSE event with type: {}", sseEvent);
 								return Flux.empty();
 							}
 						}
@@ -492,6 +538,16 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 
 			final AtomicReference<Disposable> disposableRef = new AtomicReference<>();
 
+			// The stream associated with an SSE response to this POST. Shared across
+			// all events of the response so that event ids accumulate and the stream
+			// can be resumed with the Last-Event-ID header if the server closes it
+			// before delivering a response.
+			final McpTransportStream<Disposable> responseStream = new DefaultMcpTransportStream<>(this.resumableStreams,
+					this::reconnectAfterServerInstructedDelay);
+
+			// Whether a JSON-RPC response was received on the SSE response stream.
+			final AtomicBoolean responseReceived = new AtomicBoolean(false);
+
 			var uri = Utils.resolveUri(this.baseUri, this.endpoint);
 			String jsonBody = this.toString(sentMessage);
 
@@ -572,14 +628,19 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 					else if (contentType.contains(TEXT_EVENT_STREAM)) {
 						return Flux.just(((ResponseSubscribers.SseResponseEvent) responseEvent).sseEvent())
 							.flatMap(sseEvent -> {
+								this.trackReconnectionTime(sseEvent);
 								String data = sseEvent.data();
 								// Per 2025-11-25 spec (SEP-1699), servers may send SSE
-								// events
-								// with empty data to prime the client for reconnection.
-								// Skip these events as they contain no JSON-RPC message.
+								// events with empty data to prime the client for
+								// reconnection. They carry no JSON-RPC message, but
+								// their event id is recorded so that a reconnect
+								// resumes the stream using the Last-Event-ID header.
 								if (data == null || data.isBlank()) {
-									logger.debug("Skipping SSE event with empty data (stream primer)");
-									return Flux.empty();
+									logger.debug("Received SSE event with empty data (stream primer) with id {}",
+											sseEvent.id());
+									Tuple2<Optional<String>, Iterable<McpSchema.JSONRPCMessage>> idWithoutMessages = Tuples
+										.of(Optional.ofNullable(sseEvent.id()), List.of());
+									return Flux.from(responseStream.consumeSseStream(Flux.just(idWithoutMessages)));
 								}
 								try {
 									// We don't support batching ATM and probably
@@ -589,17 +650,18 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 									McpSchema.JSONRPCMessage message = McpSchema
 										.deserializeJsonRpcMessage(this.jsonMapper, data);
 
+									if (message instanceof McpSchema.JSONRPCResponse) {
+										responseReceived.set(true);
+									}
+
 									Tuple2<Optional<String>, Iterable<McpSchema.JSONRPCMessage>> idWithMessages = Tuples
 										.of(Optional.ofNullable(sseEvent.id()), List.of(message));
 
-									McpTransportStream<Disposable> sessionStream = new DefaultMcpTransportStream<>(
-											this.resumableStreams, this::reconnect);
-
-									logger.debug("Connected stream {}", sessionStream.streamId());
+									logger.debug("Connected stream {}", responseStream.streamId());
 
 									deliveredSink.success();
 
-									return Flux.from(sessionStream.consumeSseStream(Flux.just(idWithMessages)));
+									return Flux.from(responseStream.consumeSseStream(Flux.just(idWithMessages)));
 								}
 								catch (IOException ioException) {
 									return Flux.<McpSchema.JSONRPCMessage>error(new McpTransportException(
@@ -665,6 +727,21 @@ public class HttpClientStreamableHttpTransport implements McpClientTransport {
 				.retryWhen(authorizationErrorRetrySpec())
 				.flatMap(jsonRpcMessage -> requestHandler.apply(Mono.just(jsonRpcMessage)))
 				.onErrorMap(CompletionException.class, t -> t.getCause())
+				.doOnComplete(() -> {
+					// The server MAY close an SSE response stream before delivering
+					// the response to a request, expecting the client to resume the
+					// stream with a GET request carrying the Last-Event-ID header
+					// (SEP-1699), after honoring the server-instructed reconnection
+					// time (SSE "retry:" field).
+					if (this.resumableStreams && sentMessage instanceof McpSchema.JSONRPCRequest
+							&& !responseReceived.get() && responseStream.lastId().isPresent()) {
+						logger.debug("SSE stream closed before a response was received, resuming stream {}",
+								responseStream.streamId());
+						this.reconnectAfterServerInstructedDelay(responseStream)
+							.contextWrite(deliveredSink.contextView())
+							.subscribe();
+					}
+				})
 				.doFinally(s -> {
 					logger.debug("SendMessage finally: {}", s);
 					Disposable ref = disposableRef.getAndSet(null);

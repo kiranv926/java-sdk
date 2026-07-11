@@ -15,7 +15,6 @@ import org.reactivestreams.Subscription;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import io.modelcontextprotocol.spec.McpTransportException;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.FluxSink;
 
@@ -35,7 +34,11 @@ class ResponseSubscribers {
 
 	private static final Logger logger = LoggerFactory.getLogger(ResponseSubscribers.class);
 
-	record SseEvent(String id, String event, String data) {
+	record SseEvent(String id, String event, String data, Long retry) {
+
+		SseEvent(String id, String event, String data) {
+			this(id, event, data, null);
+		}
 	}
 
 	sealed interface ResponseEvent permits SseResponseEvent, AggregateResponseEvent, DummyEvent {
@@ -87,6 +90,11 @@ class ResponseSubscribers {
 		private static final Pattern EVENT_TYPE_PATTERN = Pattern.compile("^event:(.+)$", Pattern.MULTILINE);
 
 		/**
+		 * Pattern to extract the reconnection time from SSE "retry:" lines.
+		 */
+		private static final Pattern EVENT_RETRY_PATTERN = Pattern.compile("^retry:(.+)$", Pattern.MULTILINE);
+
+		/**
 		 * The sink for emitting parsed response events.
 		 */
 		private final FluxSink<ResponseEvent> sink;
@@ -107,6 +115,12 @@ class ResponseSubscribers {
 		private final AtomicReference<String> currentEventType;
 
 		/**
+		 * The reconnection time in milliseconds, as instructed by the server via SSE
+		 * "retry:" lines, if specified.
+		 */
+		private final AtomicReference<Long> currentRetry;
+
+		/**
 		 * The response information from the HTTP response. Send with each event to
 		 * provide context.
 		 */
@@ -123,6 +137,7 @@ class ResponseSubscribers {
 			this.eventBuilder = new StringBuilder();
 			this.currentEventId = new AtomicReference<>();
 			this.currentEventType = new AtomicReference<>();
+			this.currentRetry = new AtomicReference<>();
 			this.responseInfo = responseInfo;
 		}
 
@@ -145,7 +160,8 @@ class ResponseSubscribers {
 				// Empty line means end of event
 				if (this.eventBuilder.length() > 0) {
 					String eventData = this.eventBuilder.toString();
-					SseEvent sseEvent = new SseEvent(currentEventId.get(), currentEventType.get(), eventData.trim());
+					SseEvent sseEvent = new SseEvent(currentEventId.get(), currentEventType.get(), eventData.trim(),
+							currentRetry.get());
 
 					this.sink.next(new SseResponseEvent(responseInfo, sseEvent));
 					this.eventBuilder.setLength(0);
@@ -173,6 +189,26 @@ class ResponseSubscribers {
 					}
 					upstream().request(1);
 				}
+				else if (line.startsWith("retry:")) {
+					var matcher = EVENT_RETRY_PATTERN.matcher(line);
+					if (matcher.find()) {
+						String retryValue = matcher.group(1).trim();
+						// Per the SSE specification, the value must consist of ASCII
+						// digits only, otherwise the field must be ignored.
+						if (retryValue.chars().allMatch(Character::isDigit)) {
+							try {
+								this.currentRetry.set(Long.parseLong(retryValue));
+							}
+							catch (NumberFormatException e) {
+								logger.debug("Ignoring out of range SSE retry value: {}", retryValue);
+							}
+						}
+						else {
+							logger.debug("Ignoring non-numeric SSE retry value: {}", retryValue);
+						}
+					}
+					upstream().request(1);
+				}
 				else if (line.startsWith(":")) {
 					// Ignore comment lines starting with ":"
 					// This is a no-op, just to skip comments
@@ -180,10 +216,10 @@ class ResponseSubscribers {
 					upstream().request(1);
 				}
 				else {
-					// If the response is not successful, emit an error
-					this.sink.error(new McpTransportException(
-							"Invalid SSE response. Status code: " + this.responseInfo.statusCode() + " Line: " + line));
-
+					// Per the SSE specification, fields the client does not recognize
+					// must be ignored rather than treated as an invalid response.
+					logger.debug("Ignoring unrecognized SSE line: {}", line);
+					upstream().request(1);
 				}
 			}
 		}
@@ -192,7 +228,8 @@ class ResponseSubscribers {
 		protected void hookOnComplete() {
 			if (this.eventBuilder.length() > 0) {
 				String eventData = this.eventBuilder.toString();
-				SseEvent sseEvent = new SseEvent(currentEventId.get(), currentEventType.get(), eventData.trim());
+				SseEvent sseEvent = new SseEvent(currentEventId.get(), currentEventType.get(), eventData.trim(),
+						currentRetry.get());
 				this.sink.next(new SseResponseEvent(responseInfo, sseEvent));
 			}
 			this.sink.complete();
