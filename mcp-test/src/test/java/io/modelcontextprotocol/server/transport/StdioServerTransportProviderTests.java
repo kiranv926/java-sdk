@@ -9,18 +9,25 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.server.McpServer;
+import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpServerSession;
 import io.modelcontextprotocol.spec.McpServerTransport;
+import io.modelcontextprotocol.spec.ProtocolVersions;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -256,6 +263,77 @@ class StdioServerTransportProviderTests {
 
 		// Verify session was closed
 		verify(mockSession).closeGracefully();
+	}
+
+	// Regression tests for
+	// https://github.com/modelcontextprotocol/java-sdk/issues/751
+
+	@Test
+	void shouldAdvertiseAllSupportedProtocolVersions() {
+		// The stdio message framing is identical across all protocol revisions, so
+		// the provider must advertise every version the SDK supports.
+		assertThat(transportProvider.protocolVersions()).containsExactly(ProtocolVersions.MCP_2024_11_05,
+				ProtocolVersions.MCP_2025_03_26, ProtocolVersions.MCP_2025_06_18, ProtocolVersions.MCP_2025_11_25);
+	}
+
+	@Test
+	void shouldNegotiateRequestedProtocolVersionOverStdio() throws Exception {
+		// A client requesting a supported, non-initial version (the exact scenario
+		// from issue #751) must get that same version back.
+		McpSchema.InitializeResult result = initializeOverStdio(ProtocolVersions.MCP_2025_06_18);
+
+		assertThat(result.protocolVersion()).isEqualTo(ProtocolVersions.MCP_2025_06_18);
+	}
+
+	@Test
+	void shouldRespondWithLatestVersionForUnsupportedVersionOverStdio() throws Exception {
+		// Per the MCP lifecycle spec, the server responds with the latest version it
+		// supports when the client requests an unknown one.
+		McpSchema.InitializeResult result = initializeOverStdio("9999-12-31");
+
+		assertThat(result.protocolVersion()).isEqualTo(ProtocolVersions.MCP_2025_11_25);
+	}
+
+	private McpSchema.InitializeResult initializeOverStdio(String clientProtocolVersion) throws Exception {
+		String initializeMessage = "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"id\":\"init-1\",\"params\":{"
+				+ "\"protocolVersion\":\"" + clientProtocolVersion + "\",\"capabilities\":{},"
+				+ "\"clientInfo\":{\"name\":\"test-client\",\"version\":\"1.0.0\"}}}\n";
+
+		// Piped stream keeps stdin open so the server does not shut down before
+		// responding
+		try (PipedOutputStream clientOut = new PipedOutputStream();
+				PipedInputStream serverIn = new PipedInputStream(clientOut)) {
+
+			ByteArrayOutputStream serverOut = new ByteArrayOutputStream();
+			transportProvider = new StdioServerTransportProvider(McpJsonDefaults.getMapper(), serverIn, serverOut);
+
+			McpSyncServer server = McpServer.sync(transportProvider)
+				.serverInfo(McpSchema.Implementation.builder("test-server", "1.0.0").build())
+				.build();
+
+			try {
+				clientOut.write(initializeMessage.getBytes(StandardCharsets.UTF_8));
+				clientOut.flush();
+
+				Awaitility.await()
+					.atMost(Duration.ofSeconds(10))
+					.until(() -> serverOut.toString(StandardCharsets.UTF_8).contains("\n"));
+
+				String responseLine = serverOut.toString(StandardCharsets.UTF_8).lines().findFirst().orElseThrow();
+				McpSchema.JSONRPCMessage message = McpSchema.deserializeJsonRpcMessage(McpJsonDefaults.getMapper(),
+						responseLine);
+
+				assertThat(message).isInstanceOf(McpSchema.JSONRPCResponse.class);
+				McpSchema.JSONRPCResponse response = (McpSchema.JSONRPCResponse) message;
+				assertThat(response.id()).isEqualTo("init-1");
+				assertThat(response.error()).isNull();
+
+				return McpJsonDefaults.getMapper().convertValue(response.result(), McpSchema.InitializeResult.class);
+			}
+			finally {
+				server.closeGracefully();
+			}
+		}
 	}
 
 }
