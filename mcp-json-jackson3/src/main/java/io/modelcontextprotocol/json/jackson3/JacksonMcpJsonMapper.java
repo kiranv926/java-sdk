@@ -8,8 +8,12 @@ import java.io.IOException;
 
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
+import io.modelcontextprotocol.spec.McpSchema;
 
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -94,6 +98,70 @@ public final class JacksonMcpJsonMapper implements McpJsonMapper {
 	public <T> T convertValue(Object fromValue, TypeRef<T> type) {
 		JavaType javaType = jsonMapper.getTypeFactory().constructType(type.getType());
 		return jsonMapper.convertValue(fromValue, javaType);
+	}
+
+	/**
+	 * Single-parse override of the default two-pass implementation: a lightweight
+	 * streaming scan of the top-level property names (nested values are skipped without
+	 * being materialized) determines the concrete message type, and the payload is then
+	 * bound directly to it in a single targeted read — avoiding the intermediate
+	 * {@code Map} materialization and the {@code convertValue} re-walk of the default
+	 * implementation, while preserving its discrimination rules and exception contract.
+	 */
+	@Override
+	public McpSchema.JSONRPCMessage deserializeJsonRpcMessage(String content) throws IOException {
+		boolean hasMethod = false;
+		boolean hasId = false;
+		boolean hasResult = false;
+		boolean hasError = false;
+
+		try (JsonParser parser = jsonMapper.createParser(content)) {
+			if (parser.nextToken() != JsonToken.START_OBJECT) {
+				throw new IOException("Cannot deserialize JSONRPCMessage: expected a JSON object but got: " + content);
+			}
+			while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+				switch (parser.currentName()) {
+					case "method" -> hasMethod = true;
+					case "id" -> hasId = true;
+					case "result" -> hasResult = true;
+					case "error" -> hasError = true;
+					default -> {
+					}
+				}
+				// Move to the value and skip it, including any nested structure
+				parser.nextToken();
+				parser.skipChildren();
+			}
+		}
+		catch (JacksonException ex) {
+			throw new IOException("Failed to read value", ex);
+		}
+
+		Class<? extends McpSchema.JSONRPCMessage> messageType;
+		if (hasMethod && hasId) {
+			messageType = McpSchema.JSONRPCRequest.class;
+		}
+		else if (hasMethod) {
+			messageType = McpSchema.JSONRPCNotification.class;
+		}
+		else if (hasResult || hasError) {
+			messageType = McpSchema.JSONRPCResponse.class;
+		}
+		else {
+			throw new IllegalArgumentException("Cannot deserialize JSONRPCMessage: " + content);
+		}
+
+		try {
+			return jsonMapper.readValue(content, messageType);
+		}
+		catch (DatabindException ex) {
+			// The default implementation surfaces data-binding and validation failures
+			// as IllegalArgumentException (via convertValue); preserve that contract.
+			throw new IllegalArgumentException(ex.getMessage(), ex);
+		}
+		catch (JacksonException ex) {
+			throw new IOException("Failed to read value", ex);
+		}
 	}
 
 	@Override

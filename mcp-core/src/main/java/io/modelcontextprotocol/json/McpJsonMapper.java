@@ -5,6 +5,9 @@
 package io.modelcontextprotocol.json;
 
 import java.io.IOException;
+import java.util.HashMap;
+
+import io.modelcontextprotocol.spec.McpSchema;
 
 /**
  * Abstraction for JSON serialization/deserialization to decouple the SDK from any
@@ -70,6 +73,62 @@ public interface McpJsonMapper {
 	 * @param <T> generic type
 	 */
 	<T> T convertValue(Object fromValue, TypeRef<T> type);
+
+	/**
+	 * Deserialize a JSON string into the matching {@link McpSchema.JSONRPCMessage
+	 * JSON-RPC message} subtype.
+	 *
+	 * <p>
+	 * The concrete subtype is determined by the presence of top-level keys in the JSON
+	 * object, applying the following rules in order:
+	 * <ol>
+	 * <li>{@code method} and {@code id} present (even with a {@code null} value) &rarr;
+	 * {@link McpSchema.JSONRPCRequest}</li>
+	 * <li>{@code method} present without {@code id} &rarr;
+	 * {@link McpSchema.JSONRPCNotification}</li>
+	 * <li>{@code result} or {@code error} present &rarr;
+	 * {@link McpSchema.JSONRPCResponse}</li>
+	 * </ol>
+	 * Keys nested inside {@code params}, {@code result}, etc. do not participate in the
+	 * discrimination — only top-level keys of the root object are considered. Unknown
+	 * top-level keys are ignored.
+	 *
+	 * <p>
+	 * The default implementation performs two passes: the payload is first materialized
+	 * into an intermediate {@code Map} for structural inspection and then converted to
+	 * the target type via {@link #convertValue(Object, Class)}. Implementations are
+	 * encouraged to override this method with a more efficient single-parse variant, but
+	 * any override must preserve the discrimination rules and the exception contract
+	 * described here.
+	 * @param content JSON as String; must be a JSON object at the top level
+	 * @return the deserialized message as {@link McpSchema.JSONRPCRequest},
+	 * {@link McpSchema.JSONRPCNotification} or {@link McpSchema.JSONRPCResponse}
+	 * @throws IOException if the content is not syntactically valid JSON or is not a JSON
+	 * object at the top level
+	 * @throws IllegalArgumentException if the JSON object matches none of the rules
+	 * above, or if it structurally matches a subtype but fails validation while binding
+	 * to it (e.g. a request with a {@code null} id)
+	 */
+	default McpSchema.JSONRPCMessage deserializeJsonRpcMessage(String content) throws IOException {
+		var map = readValue(content, new TypeRef<HashMap<String, Object>>() {
+		});
+		if (map == null) {
+			throw new IOException("Cannot deserialize JSONRPCMessage: expected a JSON object but got: " + content);
+		}
+
+		// Determine message type based on specific JSON structure
+		if (map.containsKey("method") && map.containsKey("id")) {
+			return convertValue(map, McpSchema.JSONRPCRequest.class);
+		}
+		else if (map.containsKey("method") && !map.containsKey("id")) {
+			return convertValue(map, McpSchema.JSONRPCNotification.class);
+		}
+		else if (map.containsKey("result") || map.containsKey("error")) {
+			return convertValue(map, McpSchema.JSONRPCResponse.class);
+		}
+
+		throw new IllegalArgumentException("Cannot deserialize JSONRPCMessage: " + content);
+	}
 
 	/**
 	 * Serialize an object to JSON string.

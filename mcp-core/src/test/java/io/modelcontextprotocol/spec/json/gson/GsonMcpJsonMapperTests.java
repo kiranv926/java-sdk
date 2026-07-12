@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -98,6 +99,40 @@ class GsonMcpJsonMapperTests {
 		var params = (Map<String, Object>) req.params();
 		assertEquals(1.0, ((Number) params.get("x")).doubleValue(), 0.0);
 		assertEquals("z", params.get("y"));
+	}
+
+	@Test
+	void deserializeJsonRpcMessageNotificationUsingCustomMapper() throws IOException {
+		var mapper = new GsonMcpJsonMapper();
+
+		var msg = McpSchema.deserializeJsonRpcMessage(mapper, """
+				{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
+				""");
+
+		assertInstanceOf(McpSchema.JSONRPCNotification.class, msg);
+		assertEquals("notifications/initialized", ((McpSchema.JSONRPCNotification) msg).method());
+	}
+
+	@Test
+	void deserializeJsonRpcMessageErrorResponseUsingCustomMapper() throws IOException {
+		var mapper = new GsonMcpJsonMapper();
+
+		var msg = McpSchema.deserializeJsonRpcMessage(mapper, """
+				{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}
+				""");
+
+		assertInstanceOf(McpSchema.JSONRPCResponse.class, msg);
+		var response = (McpSchema.JSONRPCResponse) msg;
+		assertNotNull(response.error());
+		assertEquals(-32601, response.error().code());
+	}
+
+	@Test
+	void deserializeJsonRpcMessageWithoutDiscriminatorKeysThrowsUsingCustomMapper() {
+		var mapper = new GsonMcpJsonMapper();
+
+		assertThrows(IllegalArgumentException.class,
+				() -> McpSchema.deserializeJsonRpcMessage(mapper, "{\"jsonrpc\":\"2.0\"}"));
 	}
 
 	@Test
