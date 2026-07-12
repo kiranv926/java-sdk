@@ -623,10 +623,78 @@ public final class McpSchema {
 		 * servers to leverage AI capabilities—with no server API keys necessary. Servers
 		 * can request text or image-based interactions and optionally include context
 		 * from MCP servers in their prompts.
+		 *
+		 * <p>
+		 * Per the 2025-11-25 spec, clients can declare support for optional sampling
+		 * features:
+		 * <ul>
+		 * <li>{@code context} - support for context inclusion via the
+		 * {@code includeContext} parameter. If not declared, servers SHOULD only use
+		 * {@code includeContext: "none"} (or omit it)</li>
+		 * <li>{@code tools} - support for tool use via the {@code tools} and
+		 * {@code toolChoice} parameters (SEP-1577)</li>
+		 * </ul>
+		 *
+		 * @param context support for context inclusion via the includeContext parameter
+		 * @param tools support for tool use via the tools and toolChoice parameters
 		 */
 		@JsonInclude(JsonInclude.Include.NON_ABSENT)
 		@JsonIgnoreProperties(ignoreUnknown = true)
-		public record Sampling() {
+		public record Sampling(@JsonProperty("context") Context context, @JsonProperty("tools") Tools tools) {
+
+			/**
+			 * Marker record indicating support for context inclusion via the
+			 * includeContext parameter.
+			 */
+			@JsonInclude(JsonInclude.Include.NON_ABSENT)
+			@JsonIgnoreProperties(ignoreUnknown = true)
+			public record Context() {
+			}
+
+			/**
+			 * Marker record indicating support for tool use via the tools and toolChoice
+			 * parameters.
+			 */
+			@JsonInclude(JsonInclude.Include.NON_ABSENT)
+			@JsonIgnoreProperties(ignoreUnknown = true)
+			public record Tools() {
+			}
+
+			/**
+			 * Creates a Sampling capability with default settings (backward compatible,
+			 * produces empty JSON object).
+			 * @deprecated Use {@link #builder()} instead.
+			 */
+			@Deprecated
+			public Sampling() {
+				this(null, null);
+			}
+
+			public static Builder builder() {
+				return new Builder();
+			}
+
+			public static class Builder {
+
+				private Context context;
+
+				private Tools tools;
+
+				public Builder context(Context context) {
+					this.context = context;
+					return this;
+				}
+
+				public Builder tools(Tools tools) {
+					this.tools = tools;
+					return this;
+				}
+
+				public Sampling build() {
+					return new Sampling(context, tools);
+				}
+
+			}
 		}
 
 		/**
@@ -733,8 +801,33 @@ public final class McpSchema {
 				return this;
 			}
 
+			/**
+			 * Enables sampling capability with default settings (backward compatible,
+			 * produces empty JSON object).
+			 * @return this builder
+			 */
 			public Builder sampling() {
-				this.sampling = new Sampling();
+				this.sampling = Sampling.builder().build();
+				return this;
+			}
+
+			/**
+			 * Enables sampling capability with explicit context and/or tools feature
+			 * support.
+			 * @param context whether the client supports context inclusion via the
+			 * includeContext parameter
+			 * @param tools whether the client supports tool use via the tools and
+			 * toolChoice parameters
+			 * @return this builder
+			 */
+			public Builder sampling(boolean context, boolean tools) {
+				this.sampling = new Sampling(context ? new Sampling.Context() : null,
+						tools ? new Sampling.Tools() : null);
+				return this;
+			}
+
+			public Builder sampling(Sampling sampling) {
+				this.sampling = sampling;
 				return this;
 			}
 
@@ -3858,6 +3951,7 @@ public final class McpSchema {
 			@JsonProperty("endTurn") END_TURN("endTurn"),
 			@JsonProperty("stopSequence") STOP_SEQUENCE("stopSequence"),
 			@JsonProperty("maxTokens") MAX_TOKENS("maxTokens"),
+			@JsonProperty("toolUse") TOOL_USE("toolUse"),
 			@JsonProperty("unknown") UNKNOWN("unknown"); // @formatter:on
 
 			private final String value;
@@ -5949,7 +6043,9 @@ public final class McpSchema {
 			@JsonSubTypes.Type(value = ImageContent.class, name = "image"),
 			@JsonSubTypes.Type(value = AudioContent.class, name = "audio"),
 			@JsonSubTypes.Type(value = EmbeddedResource.class, name = "resource"),
-			@JsonSubTypes.Type(value = ResourceLink.class, name = "resource_link") })
+			@JsonSubTypes.Type(value = ResourceLink.class, name = "resource_link"),
+			@JsonSubTypes.Type(value = ToolUseContent.class, name = "tool_use"),
+			@JsonSubTypes.Type(value = ToolResultContent.class, name = "tool_result") })
 	public interface Content extends Meta {
 
 		@JsonIgnore
@@ -5968,6 +6064,12 @@ public final class McpSchema {
 			}
 			else if (this instanceof ResourceLink) {
 				return "resource_link";
+			}
+			else if (this instanceof ToolUseContent) {
+				return "tool_use";
+			}
+			else if (this instanceof ToolResultContent) {
+				return "tool_result";
 			}
 			throw new IllegalArgumentException("Unknown content type: " + this);
 		}
@@ -6386,6 +6488,196 @@ public final class McpSchema {
 				Assert.hasText(name, "name must not be empty");
 
 				return new ResourceLink(name, title, uri, description, mimeType, size, annotations, meta);
+			}
+
+		}
+	}
+
+	/**
+	 * A request from the assistant to call a tool. Valid only within sampling messages
+	 * (SEP-1577, 2025-11-25 spec).
+	 *
+	 * @param id A unique identifier for this tool use. This ID is used to match tool
+	 * results to their corresponding tool uses
+	 * @param name The name of the tool to call
+	 * @param input The arguments to pass to the tool, conforming to the tool's input
+	 * schema
+	 * @param meta Optional metadata about the tool use. Clients SHOULD preserve this
+	 * field when including tool uses in subsequent sampling requests to enable caching
+	 * optimizations
+	 * <p>
+	 * Note: {@code id}, {@code name} and {@code input} are required by the MCP
+	 * specification. Deserialization accepts missing values and substitutes defaults to
+	 * avoid breaking existing integrations that may omit these fields.
+	 */
+	@JsonInclude(JsonInclude.Include.NON_ABSENT)
+	@JsonIgnoreProperties(ignoreUnknown = true)
+	public record ToolUseContent( // @formatter:off
+		@JsonProperty("id") String id,
+		@JsonProperty("name") String name,
+		@JsonProperty("input") Map<String, Object> input,
+		@JsonProperty("_meta") Map<String, Object> meta) implements Content { // @formatter:on
+
+		public ToolUseContent {
+			Assert.notNull(id, "id must not be null");
+			Assert.notNull(name, "name must not be null");
+			Assert.notNull(input, "input must not be null");
+		}
+
+		@JsonCreator
+		static ToolUseContent fromJson(@JsonProperty("id") String id, @JsonProperty("name") String name,
+				@JsonProperty("input") Map<String, Object> input, @JsonProperty("_meta") Map<String, Object> meta) {
+			if (id == null || name == null || input == null) {
+				List<String> missing = new ArrayList<>();
+				if (id == null) {
+					missing.add("id -> ''");
+					id = "";
+				}
+				if (name == null) {
+					missing.add("name -> ''");
+					name = "";
+				}
+				if (input == null) {
+					missing.add("input -> {}");
+					input = Map.of();
+				}
+				logger.warn("ToolUseContent: missing required fields during deserialization: {}",
+						String.join(", ", missing));
+			}
+			return new ToolUseContent(id, name, input, meta);
+		}
+
+		public static Builder builder(String id, String name, Map<String, Object> input) {
+			return new Builder(id, name, input);
+		}
+
+		public static class Builder {
+
+			private final String id;
+
+			private final String name;
+
+			private final Map<String, Object> input;
+
+			private Map<String, Object> meta;
+
+			private Builder(String id, String name, Map<String, Object> input) {
+				Assert.hasText(id, "id must not be empty");
+				Assert.hasText(name, "name must not be empty");
+				Assert.notNull(input, "input must not be null");
+				this.id = id;
+				this.name = name;
+				this.input = input;
+			}
+
+			public Builder meta(Map<String, Object> meta) {
+				this.meta = meta;
+				return this;
+			}
+
+			public ToolUseContent build() {
+				return new ToolUseContent(id, name, input, meta);
+			}
+
+		}
+	}
+
+	/**
+	 * The result of a tool use, provided by the user back to the assistant. Valid only
+	 * within sampling messages (SEP-1577, 2025-11-25 spec).
+	 *
+	 * @param toolUseId The ID of the tool use this result corresponds to. This MUST match
+	 * the ID from a previous {@link ToolUseContent}
+	 * @param content The unstructured result content of the tool use. This has the same
+	 * format as {@code CallToolResult.content} and can include text, images, audio,
+	 * resource links, and embedded resources
+	 * @param structuredContent An optional structured result object. If the tool defined
+	 * an outputSchema, this SHOULD conform to that schema
+	 * @param isError Whether the tool use resulted in an error. If true, the content
+	 * typically describes the error that occurred. Default: false
+	 * @param meta Optional metadata about the tool result. Clients SHOULD preserve this
+	 * field when including tool results in subsequent sampling requests to enable caching
+	 * optimizations
+	 * <p>
+	 * Note: {@code toolUseId} and {@code content} are required by the MCP specification.
+	 * Deserialization accepts missing values and substitutes defaults to avoid breaking
+	 * existing integrations that may omit these fields.
+	 */
+	@JsonInclude(JsonInclude.Include.NON_ABSENT)
+	@JsonIgnoreProperties(ignoreUnknown = true)
+	public record ToolResultContent( // @formatter:off
+		@JsonProperty("toolUseId") String toolUseId,
+		@JsonProperty("content") List<Content> content,
+		@JsonProperty("structuredContent") Map<String, Object> structuredContent,
+		@JsonProperty("isError") Boolean isError,
+		@JsonProperty("_meta") Map<String, Object> meta) implements Content { // @formatter:on
+
+		public ToolResultContent {
+			Assert.notNull(toolUseId, "toolUseId must not be null");
+			Assert.notNull(content, "content must not be null");
+		}
+
+		@JsonCreator
+		static ToolResultContent fromJson(@JsonProperty("toolUseId") String toolUseId,
+				@JsonProperty("content") List<Content> content,
+				@JsonProperty("structuredContent") Map<String, Object> structuredContent,
+				@JsonProperty("isError") Boolean isError, @JsonProperty("_meta") Map<String, Object> meta) {
+			if (toolUseId == null || content == null) {
+				List<String> missing = new ArrayList<>();
+				if (toolUseId == null) {
+					missing.add("toolUseId -> ''");
+					toolUseId = "";
+				}
+				if (content == null) {
+					missing.add("content -> []");
+					content = List.of();
+				}
+				logger.warn("ToolResultContent: missing required fields during deserialization: {}",
+						String.join(", ", missing));
+			}
+			return new ToolResultContent(toolUseId, content, structuredContent, isError, meta);
+		}
+
+		public static Builder builder(String toolUseId, List<Content> content) {
+			return new Builder(toolUseId, content);
+		}
+
+		public static class Builder {
+
+			private final String toolUseId;
+
+			private final List<Content> content;
+
+			private Map<String, Object> structuredContent;
+
+			private Boolean isError;
+
+			private Map<String, Object> meta;
+
+			private Builder(String toolUseId, List<Content> content) {
+				Assert.hasText(toolUseId, "toolUseId must not be empty");
+				Assert.notNull(content, "content must not be null");
+				this.toolUseId = toolUseId;
+				this.content = content;
+			}
+
+			public Builder structuredContent(Map<String, Object> structuredContent) {
+				this.structuredContent = structuredContent;
+				return this;
+			}
+
+			public Builder isError(Boolean isError) {
+				this.isError = isError;
+				return this;
+			}
+
+			public Builder meta(Map<String, Object> meta) {
+				this.meta = meta;
+				return this;
+			}
+
+			public ToolResultContent build() {
+				return new ToolResultContent(toolUseId, content, structuredContent, isError, meta);
 			}
 
 		}

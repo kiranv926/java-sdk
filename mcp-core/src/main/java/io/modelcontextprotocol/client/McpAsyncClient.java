@@ -579,6 +579,15 @@ public class McpAsyncClient {
 		return params -> {
 			McpSchema.CreateMessageRequest request = transport.unmarshalFrom(params, CREATE_MESSAGE_REQUEST_TYPE_REF);
 
+			// Per the 2025-11-25 spec (SEP-1577), the client MUST return an error if
+			// tools or toolChoice is provided but the client's sampling tools capability
+			// is not declared.
+			if ((request.tools() != null || request.toolChoice() != null) && (this.clientCapabilities.sampling() == null
+					|| this.clientCapabilities.sampling().tools() == null)) {
+				return Mono.error(new IllegalStateException(
+						"Received sampling request with tools or toolChoice, but the client does not declare the sampling tools capability"));
+			}
+
 			return this.samplingHandler.apply(request);
 		};
 	}

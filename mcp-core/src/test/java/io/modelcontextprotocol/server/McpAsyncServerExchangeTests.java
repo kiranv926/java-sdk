@@ -728,6 +728,72 @@ class McpAsyncServerExchangeTests {
 	}
 
 	@Test
+	void testCreateMessageWithToolsWithoutSamplingToolsCapability() {
+
+		// Client declares sampling, but not the sampling tools capability
+		McpSchema.ClientCapabilities capabilitiesWithoutTools = McpSchema.ClientCapabilities.builder()
+			.sampling()
+			.build();
+
+		McpAsyncServerExchange exchangeWithoutTools = new McpAsyncServerExchange("testSessionId", mockSession,
+				capabilitiesWithoutTools, clientInfo, McpTransportContext.EMPTY);
+
+		McpSchema.CreateMessageRequest createMessageRequest = McpSchema.CreateMessageRequest
+			.builder(Arrays.asList(McpSchema.SamplingMessage
+				.builder(McpSchema.Role.USER, McpSchema.TextContent.builder("Hello, world!").build())
+				.build()), 1000)
+			.tools(List.of(McpSchema.Tool.builder("get_weather", Map.of("type", "object")).build()))
+			.toolChoice(McpSchema.ToolChoice.AUTO)
+			.build();
+
+		StepVerifier.create(exchangeWithoutTools.createMessage(createMessageRequest)).verifyErrorSatisfies(error -> {
+			assertThat(error).isInstanceOf(IllegalStateException.class)
+				.hasMessage("Client must be configured with sampling tools capabilities to use tools or toolChoice");
+		});
+
+		// Verify that sendRequest was never called due to missing sampling tools
+		// capability
+		verify(mockSession, never()).sendRequest(eq(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE), any(),
+				any(TypeRef.class));
+	}
+
+	@Test
+	void testCreateMessageWithToolsWithSamplingToolsCapability() {
+
+		McpSchema.ClientCapabilities capabilitiesWithTools = McpSchema.ClientCapabilities.builder()
+			.sampling(false, true)
+			.build();
+
+		McpAsyncServerExchange exchangeWithTools = new McpAsyncServerExchange("testSessionId", mockSession,
+				capabilitiesWithTools, clientInfo, McpTransportContext.EMPTY);
+
+		McpSchema.CreateMessageRequest createMessageRequest = McpSchema.CreateMessageRequest
+			.builder(Arrays.asList(McpSchema.SamplingMessage
+				.builder(McpSchema.Role.USER, McpSchema.TextContent.builder("What is the weather?").build())
+				.build()), 1000)
+			.tools(List.of(McpSchema.Tool.builder("get_weather", Map.of("type", "object")).build()))
+			.toolChoice(McpSchema.ToolChoice.AUTO)
+			.build();
+
+		McpSchema.CreateMessageResult expectedResult = McpSchema.CreateMessageResult
+			.builder(McpSchema.Role.ASSISTANT,
+					McpSchema.ToolUseContent.builder("toolu_01", "get_weather", Map.of("location", "Paris")).build(),
+					"gpt-4")
+			.stopReason(McpSchema.CreateMessageResult.StopReason.TOOL_USE)
+			.build();
+
+		when(mockSession.sendRequest(eq(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE), eq(createMessageRequest),
+				any(TypeRef.class)))
+			.thenReturn(Mono.just(expectedResult));
+
+		StepVerifier.create(exchangeWithTools.createMessage(createMessageRequest)).assertNext(result -> {
+			assertThat(result).isEqualTo(expectedResult);
+			assertThat(result.content()).isInstanceOf(McpSchema.ToolUseContent.class);
+			assertThat(result.stopReason()).isEqualTo(McpSchema.CreateMessageResult.StopReason.TOOL_USE);
+		}).verifyComplete();
+	}
+
+	@Test
 	void testCreateMessageWithBasicRequest() {
 
 		McpSchema.ClientCapabilities capabilitiesWithSampling = McpSchema.ClientCapabilities.builder()

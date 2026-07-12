@@ -203,6 +203,146 @@ public abstract class AbstractMcpClientServerIntegrationTests {
 	}
 
 	@Test
+	void testCreateMessageWithToolsSuccess() {
+		Function<CreateMessageRequest, CreateMessageResult> samplingHandler = request -> {
+			assertThat(request.messages()).hasSize(1);
+			assertThat(request.tools()).hasSize(1);
+			assertThat(request.tools().get(0).name()).isEqualTo("get_weather");
+			assertThat(request.toolChoice()).isNotNull();
+			assertThat(request.toolChoice().mode()).isEqualTo(McpSchema.ToolChoice.Mode.AUTO);
+
+			return CreateMessageResult
+				.builder(Role.ASSISTANT,
+						McpSchema.ToolUseContent.builder("toolu_01", "get_weather", Map.of("location", "Paris"))
+							.build(),
+						"MockModelName")
+				.stopReason(CreateMessageResult.StopReason.TOOL_USE)
+				.build();
+		};
+
+		CallToolResult callResponse = McpSchema.CallToolResult.builder()
+			.addContent(McpSchema.TextContent.builder("CALL RESPONSE").build())
+			.build();
+
+		AtomicReference<CreateMessageResult> samplingResult = new AtomicReference<>();
+
+		McpServerFeatures.AsyncToolSpecification tool = McpServerFeatures.AsyncToolSpecification.builder()
+			.tool(Tool.builder("tool1", EMPTY_JSON_SCHEMA).description("tool1 description").build())
+			.callHandler((exchange, request) -> {
+
+				var createMessageRequest = McpSchema.CreateMessageRequest
+					.builder(
+							List.of(McpSchema.SamplingMessage
+								.builder(McpSchema.Role.USER,
+										McpSchema.TextContent.builder("What is the weather in Paris?").build())
+								.build()),
+							1000)
+					.tools(List.of(Tool.builder("get_weather", EMPTY_JSON_SCHEMA)
+						.description("Get the current weather")
+						.build()))
+					.toolChoice(McpSchema.ToolChoice.AUTO)
+					.build();
+
+				return exchange.createMessage(createMessageRequest)
+					.doOnNext(samplingResult::set)
+					.thenReturn(callResponse);
+			})
+			.build();
+
+		var mcpServer = prepareAsyncServerBuilder().serverInfo("test-server", "1.0.0").tools(tool).build();
+
+		try (var mcpClient = getMcpClientBuilder()
+			.clientInfo(McpSchema.Implementation.builder("Sample client", "0.0.0").build())
+			.capabilities(ClientCapabilities.builder().sampling(false, true).build())
+			.sampling(samplingHandler)
+			.build()) {
+
+			InitializeResult initResult = mcpClient.initialize();
+			assertThat(initResult).isNotNull();
+
+			CallToolResult response = mcpClient
+				.callTool(McpSchema.CallToolRequest.builder("tool1").arguments(Map.of()).build());
+
+			assertThat(response).isNotNull();
+			assertThat(response).isEqualTo(callResponse);
+
+			assertWith(samplingResult.get(), result -> {
+				assertThat(result).isNotNull();
+				assertThat(result.role()).isEqualTo(Role.ASSISTANT);
+				assertThat(result.content()).isInstanceOf(McpSchema.ToolUseContent.class);
+				McpSchema.ToolUseContent toolUse = (McpSchema.ToolUseContent) result.content();
+				assertThat(toolUse.id()).isEqualTo("toolu_01");
+				assertThat(toolUse.name()).isEqualTo("get_weather");
+				assertThat(toolUse.input()).containsEntry("location", "Paris");
+				assertThat(result.model()).isEqualTo("MockModelName");
+				assertThat(result.stopReason()).isEqualTo(CreateMessageResult.StopReason.TOOL_USE);
+			});
+		}
+		finally {
+			mcpServer.closeGracefully().block();
+		}
+	}
+
+	@Test
+	void testCreateMessageWithToolsWithoutSamplingToolsCapability() {
+		Function<CreateMessageRequest, CreateMessageResult> samplingHandler = request -> CreateMessageResult
+			.builder(Role.ASSISTANT, McpSchema.TextContent.builder("ok").build(), "MockModelName")
+			.build();
+
+		AtomicReference<Throwable> samplingError = new AtomicReference<>();
+
+		McpServerFeatures.AsyncToolSpecification tool = McpServerFeatures.AsyncToolSpecification.builder()
+			.tool(Tool.builder("tool1", EMPTY_JSON_SCHEMA).description("tool1 description").build())
+			.callHandler((exchange, request) -> {
+
+				var createMessageRequest = McpSchema.CreateMessageRequest
+					.builder(List.of(McpSchema.SamplingMessage
+						.builder(McpSchema.Role.USER, McpSchema.TextContent.builder("Test message").build())
+						.build()), 1000)
+					.tools(List.of(Tool.builder("get_weather", EMPTY_JSON_SCHEMA)
+						.description("Get the current weather")
+						.build()))
+					.build();
+
+				return exchange.createMessage(createMessageRequest)
+					.thenReturn(McpSchema.CallToolResult.builder()
+						.addContent(McpSchema.TextContent.builder("UNEXPECTED").build())
+						.build())
+					.onErrorResume(error -> {
+						samplingError.set(error);
+						return Mono.just(McpSchema.CallToolResult.builder()
+							.addContent(McpSchema.TextContent.builder("EXPECTED ERROR").build())
+							.build());
+					});
+			})
+			.build();
+
+		var mcpServer = prepareAsyncServerBuilder().serverInfo("test-server", "1.0.0").tools(tool).build();
+
+		try (var mcpClient = getMcpClientBuilder()
+			.clientInfo(McpSchema.Implementation.builder("Sample client", "0.0.0").build())
+			// sampling capability declared without tools support
+			.capabilities(ClientCapabilities.builder().sampling().build())
+			.sampling(samplingHandler)
+			.build()) {
+
+			InitializeResult initResult = mcpClient.initialize();
+			assertThat(initResult).isNotNull();
+
+			CallToolResult response = mcpClient
+				.callTool(McpSchema.CallToolRequest.builder("tool1").arguments(Map.of()).build());
+
+			assertThat(response).isNotNull();
+			assertThat(((McpSchema.TextContent) response.content().get(0)).text()).isEqualTo("EXPECTED ERROR");
+			assertThat(samplingError.get()).isInstanceOf(IllegalStateException.class)
+				.hasMessage("Client must be configured with sampling tools capabilities to use tools or toolChoice");
+		}
+		finally {
+			mcpServer.closeGracefully().block();
+		}
+	}
+
+	@Test
 	void testCreateMessageWithRequestTimeoutSuccess() {
 		Function<CreateMessageRequest, CreateMessageResult> samplingHandler = request -> {
 			assertThat(request.messages()).hasSize(1);

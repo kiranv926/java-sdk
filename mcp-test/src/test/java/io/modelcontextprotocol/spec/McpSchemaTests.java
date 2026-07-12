@@ -66,7 +66,7 @@ public class McpSchemaTests {
 			.extracting(throwable -> throwable.getCause() != null ? throwable.getCause() : throwable)
 			.asInstanceOf(InstanceOfAssertFactories.THROWABLE)
 			.hasMessageContaining(
-					"Could not resolve type id 'WRONG' as a subtype of `io.modelcontextprotocol.spec.McpSchema$TextContent`: known type ids = [audio, image, resource, resource_link, text]")
+					"Could not resolve type id 'WRONG' as a subtype of `io.modelcontextprotocol.spec.McpSchema$TextContent`: known type ids = [audio, image, resource, resource_link, text, tool_result, tool_use]")
 			.extracting(Object::getClass)
 			.extracting(Class::getSimpleName)
 			// Class name is the same for both Jackson 2 and 3, only the package differs.
@@ -1642,6 +1642,165 @@ public class McpSchemaTests {
 			.stopReason(McpSchema.CreateMessageResult.StopReason.UNKNOWN)
 			.build();
 		assertThat(value).isEqualTo(expected);
+	}
+
+	// Tool use / tool result content and capabilities (2025-11-25 / SEP-1577)
+
+	@Test
+	void testToolUseContent() throws Exception {
+		McpSchema.ToolUseContent content = McpSchema.ToolUseContent
+			.builder("toolu_01", "get_weather", Map.of("location", "Paris"))
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(content);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(json("""
+					{"type":"tool_use","id":"toolu_01","name":"get_weather","input":{"location":"Paris"}}"""));
+	}
+
+	@Test
+	void testToolUseContentDeserialization() throws Exception {
+		McpSchema.Content content = JSON_MAPPER.readValue("""
+				{"type":"tool_use","id":"toolu_01","name":"get_weather","input":{"location":"Paris"},
+				 "_meta":{"metaKey":"metaValue"}}""", McpSchema.Content.class);
+
+		assertThat(content).isInstanceOf(McpSchema.ToolUseContent.class);
+		McpSchema.ToolUseContent toolUse = (McpSchema.ToolUseContent) content;
+		assertThat(toolUse.type()).isEqualTo("tool_use");
+		assertThat(toolUse.id()).isEqualTo("toolu_01");
+		assertThat(toolUse.name()).isEqualTo("get_weather");
+		assertThat(toolUse.input()).containsEntry("location", "Paris");
+		assertThat(toolUse.meta()).containsKey("metaKey");
+	}
+
+	@Test
+	void testToolUseContentDeserializationWithMissingFields() throws Exception {
+		McpSchema.ToolUseContent content = JSON_MAPPER.readValue("""
+				{"type":"tool_use"}""", McpSchema.ToolUseContent.class);
+
+		assertThat(content).isNotNull();
+		assertThat(content.id()).isEmpty();
+		assertThat(content.name()).isEmpty();
+		assertThat(content.input()).isEmpty();
+	}
+
+	@Test
+	void testToolUseContentWithNullRequiredFieldsThrows() {
+		assertThatThrownBy(() -> new McpSchema.ToolUseContent(null, "name", Map.of(), null))
+			.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new McpSchema.ToolUseContent("id", null, Map.of(), null))
+			.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new McpSchema.ToolUseContent("id", "name", null, null))
+			.isInstanceOf(IllegalArgumentException.class);
+	}
+
+	@Test
+	void testToolResultContent() throws Exception {
+		McpSchema.ToolResultContent content = McpSchema.ToolResultContent
+			.builder("toolu_01", List.of(McpSchema.TextContent.builder("15 degrees").build()))
+			.structuredContent(Map.of("temperature", 15))
+			.isError(false)
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(content);
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(
+					json("""
+							{"type":"tool_result","toolUseId":"toolu_01","content":[{"type":"text","text":"15 degrees"}],"structuredContent":{"temperature":15},"isError":false}"""));
+	}
+
+	@Test
+	void testToolResultContentDeserialization() throws Exception {
+		McpSchema.Content content = JSON_MAPPER.readValue("""
+				{"type":"tool_result","toolUseId":"toolu_01",
+				 "content":[{"type":"text","text":"15 degrees"}],"isError":false}""", McpSchema.Content.class);
+
+		assertThat(content).isInstanceOf(McpSchema.ToolResultContent.class);
+		McpSchema.ToolResultContent toolResult = (McpSchema.ToolResultContent) content;
+		assertThat(toolResult.type()).isEqualTo("tool_result");
+		assertThat(toolResult.toolUseId()).isEqualTo("toolu_01");
+		assertThat(toolResult.content()).hasSize(1);
+		assertThat(toolResult.content().get(0)).isInstanceOf(McpSchema.TextContent.class);
+		assertThat(toolResult.isError()).isFalse();
+	}
+
+	@Test
+	void testToolResultContentDeserializationWithMissingFields() throws Exception {
+		McpSchema.ToolResultContent content = JSON_MAPPER.readValue("""
+				{"type":"tool_result"}""", McpSchema.ToolResultContent.class);
+
+		assertThat(content).isNotNull();
+		assertThat(content.toolUseId()).isEmpty();
+		assertThat(content.content()).isEmpty();
+		assertThat(content.structuredContent()).isNull();
+		assertThat(content.isError()).isNull();
+	}
+
+	@Test
+	void testToolResultContentWithNullRequiredFieldsThrows() {
+		assertThatThrownBy(() -> new McpSchema.ToolResultContent(null, List.of(), null, null, null))
+			.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new McpSchema.ToolResultContent("toolu_01", null, null, null, null))
+			.isInstanceOf(IllegalArgumentException.class);
+	}
+
+	@Test
+	void testCreateMessageResultWithToolUse() throws Exception {
+		McpSchema.ToolUseContent toolUse = McpSchema.ToolUseContent
+			.builder("toolu_01", "get_weather", Map.of("location", "Paris"))
+			.build();
+
+		McpSchema.CreateMessageResult result = McpSchema.CreateMessageResult
+			.builder(McpSchema.Role.ASSISTANT, toolUse, "gpt-4")
+			.stopReason(McpSchema.CreateMessageResult.StopReason.TOOL_USE)
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(result);
+
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(
+					json("""
+							{"role":"assistant","content":{"type":"tool_use","id":"toolu_01","name":"get_weather","input":{"location":"Paris"}},"model":"gpt-4","stopReason":"toolUse"}"""));
+
+		McpSchema.CreateMessageResult deserialized = JSON_MAPPER.readValue(value, McpSchema.CreateMessageResult.class);
+		assertThat(deserialized.stopReason()).isEqualTo(McpSchema.CreateMessageResult.StopReason.TOOL_USE);
+		assertThat(deserialized.content()).isInstanceOf(McpSchema.ToolUseContent.class);
+		assertThat(deserialized).isEqualTo(result);
+	}
+
+	@Test
+	void testSamplingCapabilitiesWithToolsAndContext() throws Exception {
+		McpSchema.ClientCapabilities capabilities = McpSchema.ClientCapabilities.builder().sampling(true, true).build();
+
+		String value = JSON_MAPPER.writeValueAsString(capabilities);
+		assertThatJson(value).isObject().isEqualTo(json("""
+				{"sampling":{"context":{},"tools":{}}}"""));
+
+		McpSchema.ClientCapabilities deserialized = JSON_MAPPER.readValue(value, McpSchema.ClientCapabilities.class);
+		assertThat(deserialized.sampling()).isNotNull();
+		assertThat(deserialized.sampling().context()).isNotNull();
+		assertThat(deserialized.sampling().tools()).isNotNull();
+	}
+
+	@Test
+	void testSamplingCapabilitiesBackwardCompatibleEmptyObject() throws Exception {
+		McpSchema.ClientCapabilities capabilities = McpSchema.ClientCapabilities.builder().sampling().build();
+
+		String value = JSON_MAPPER.writeValueAsString(capabilities);
+		assertThatJson(value).isObject().isEqualTo(json("""
+				{"sampling":{}}"""));
+
+		McpSchema.ClientCapabilities deserialized = JSON_MAPPER.readValue("""
+				{"sampling":{}}""", McpSchema.ClientCapabilities.class);
+		assertThat(deserialized.sampling()).isNotNull();
+		assertThat(deserialized.sampling().context()).isNull();
+		assertThat(deserialized.sampling().tools()).isNull();
 	}
 
 	// Elicitation Tests

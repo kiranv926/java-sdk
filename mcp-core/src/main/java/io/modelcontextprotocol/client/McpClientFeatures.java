@@ -115,7 +115,7 @@ class McpClientFeatures {
 			this.clientCapabilities = (clientCapabilities != null) ? clientCapabilities
 					: new McpSchema.ClientCapabilities(null,
 							!Utils.isEmpty(roots) ? new McpSchema.ClientCapabilities.RootCapabilities(false) : null,
-							samplingHandler != null ? new McpSchema.ClientCapabilities.Sampling() : null,
+							samplingHandler != null ? McpSchema.ClientCapabilities.Sampling.builder().build() : null,
 							elicitationCapabilities(formElicitationHandler, urlElicitationHandler));
 			this.roots = roots != null ? new ConcurrentHashMap<>(roots) : new ConcurrentHashMap<>();
 
@@ -296,7 +296,7 @@ class McpClientFeatures {
 			this.clientCapabilities = (clientCapabilities != null) ? clientCapabilities
 					: new McpSchema.ClientCapabilities(null,
 							!Utils.isEmpty(roots) ? new McpSchema.ClientCapabilities.RootCapabilities(false) : null,
-							samplingHandler != null ? new McpSchema.ClientCapabilities.Sampling() : null,
+							samplingHandler != null ? McpSchema.ClientCapabilities.Sampling.builder().build() : null,
 							elicitationCapabilities(formElicitationHandler, urlElicitationHandler));
 			this.roots = roots != null ? new HashMap<>(roots) : new HashMap<>();
 

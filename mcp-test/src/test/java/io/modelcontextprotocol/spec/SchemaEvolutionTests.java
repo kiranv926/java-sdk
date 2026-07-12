@@ -196,4 +196,74 @@ class SchemaEvolutionTests {
 		assertThat(request.toolChoice().mode()).isEqualTo(McpSchema.ToolChoice.Mode.AUTO);
 	}
 
+	// -----------------------------------------------------------------------
+	// ToolUseContent / ToolResultContent (2025-11-25 / SEP-1577)
+	// -----------------------------------------------------------------------
+
+	@Test
+	void toolUseContentUnknownFieldsIgnored() throws IOException {
+		String json = """
+				{"type":"tool_use","id":"t1","name":"tool","input":{},"futureField":"x"}
+				""";
+		McpSchema.ToolUseContent content = mapper.readValue(json, McpSchema.ToolUseContent.class);
+		assertThat(content.id()).isEqualTo("t1");
+		assertThat(content.name()).isEqualTo("tool");
+	}
+
+	@Test
+	void toolUseContentNullMetaOmitted() throws IOException {
+		McpSchema.ToolUseContent content = McpSchema.ToolUseContent.builder("t1", "tool", java.util.Map.of()).build();
+		String json = mapper.writeValueAsString(content);
+		assertThat(json).doesNotContain("_meta");
+	}
+
+	@Test
+	void toolResultContentUnknownFieldsIgnored() throws IOException {
+		String json = """
+				{"type":"tool_result","toolUseId":"t1","content":[],"futureField":"x"}
+				""";
+		McpSchema.ToolResultContent content = mapper.readValue(json, McpSchema.ToolResultContent.class);
+		assertThat(content.toolUseId()).isEqualTo("t1");
+		assertThat(content.content()).isEmpty();
+	}
+
+	@Test
+	void toolResultContentNullOptionalsOmitted() throws IOException {
+		McpSchema.ToolResultContent content = McpSchema.ToolResultContent.builder("t1", List.of()).build();
+		String json = mapper.writeValueAsString(content);
+		assertThat(json).doesNotContain("structuredContent").doesNotContain("isError").doesNotContain("_meta");
+	}
+
+	// -----------------------------------------------------------------------
+	// ClientCapabilities.Sampling — context / tools sub-capabilities
+	// -----------------------------------------------------------------------
+
+	@Test
+	void samplingCapabilityWithoutFeaturesDeserializesAsNull() throws IOException {
+		String json = """
+				{"sampling":{}}
+				""";
+		McpSchema.ClientCapabilities caps = mapper.readValue(json, McpSchema.ClientCapabilities.class);
+		assertThat(caps.sampling()).isNotNull();
+		assertThat(caps.sampling().context()).isNull();
+		assertThat(caps.sampling().tools()).isNull();
+	}
+
+	@Test
+	void samplingCapabilityNullFeaturesOmittedOnWire() throws IOException {
+		McpSchema.ClientCapabilities caps = McpSchema.ClientCapabilities.builder().sampling().build();
+		String json = mapper.writeValueAsString(caps);
+		assertThat(json).doesNotContain("context").doesNotContain("tools");
+	}
+
+	@Test
+	void samplingCapabilityUnknownFieldsIgnored() throws IOException {
+		String json = """
+				{"sampling":{"tools":{},"futureFeature":{}}}
+				""";
+		McpSchema.ClientCapabilities caps = mapper.readValue(json, McpSchema.ClientCapabilities.class);
+		assertThat(caps.sampling()).isNotNull();
+		assertThat(caps.sampling().tools()).isNotNull();
+	}
+
 }

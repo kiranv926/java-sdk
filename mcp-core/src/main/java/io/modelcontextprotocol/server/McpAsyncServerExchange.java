@@ -146,6 +146,11 @@ public class McpAsyncServerExchange {
 		if (this.clientCapabilities.sampling() == null) {
 			return Mono.error(new IllegalStateException("Client must be configured with sampling capabilities"));
 		}
+		if ((createMessageRequest.tools() != null || createMessageRequest.toolChoice() != null)
+				&& this.clientCapabilities.sampling().tools() == null) {
+			return Mono.error(new IllegalStateException(
+					"Client must be configured with sampling tools capabilities to use tools or toolChoice"));
+		}
 		return this.session.sendRequest(McpSchema.METHOD_SAMPLING_CREATE_MESSAGE, createMessageRequest,
 				CREATE_MESSAGE_RESULT_TYPE_REF);
 	}
