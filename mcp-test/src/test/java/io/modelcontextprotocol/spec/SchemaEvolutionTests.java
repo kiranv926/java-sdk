@@ -158,4 +158,42 @@ class SchemaEvolutionTests {
 		assertThat(error.message()).isEqualTo("Not found");
 	}
 
+	// -----------------------------------------------------------------------
+	// CreateMessageRequest — tools / toolChoice (2025-11-25 / SEP-1577)
+	// Case A optional additive fields
+	// -----------------------------------------------------------------------
+
+	@Test
+	void createMessageRequestWithoutToolsDeserializesAsNull() throws IOException {
+		String json = """
+				{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":100}
+				""";
+		McpSchema.CreateMessageRequest request = mapper.readValue(json, McpSchema.CreateMessageRequest.class);
+		assertThat(request.tools()).isNull();
+		assertThat(request.toolChoice()).isNull();
+	}
+
+	@Test
+	void createMessageRequestNullToolsAndToolChoiceOmitted() throws IOException {
+		McpSchema.SamplingMessage message = McpSchema.SamplingMessage
+			.builder(McpSchema.Role.USER, McpSchema.TextContent.builder("hi").build())
+			.build();
+		McpSchema.CreateMessageRequest request = McpSchema.CreateMessageRequest.builder(List.of(message), 100).build();
+		String json = mapper.writeValueAsString(request);
+		assertThat(json).doesNotContain("tools").doesNotContain("toolChoice");
+	}
+
+	@Test
+	void createMessageRequestToolsUnknownFieldsIgnored() throws IOException {
+		String json = """
+				{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":100,\
+				"tools":[{"name":"t","inputSchema":{"type":"object"}}],\
+				"toolChoice":{"mode":"auto","futureField":1},"futureTopLevelField":true}
+				""";
+		McpSchema.CreateMessageRequest request = mapper.readValue(json, McpSchema.CreateMessageRequest.class);
+		assertThat(request.tools()).hasSize(1);
+		assertThat(request.tools().get(0).name()).isEqualTo("t");
+		assertThat(request.toolChoice().mode()).isEqualTo(McpSchema.ToolChoice.Mode.AUTO);
+	}
+
 }

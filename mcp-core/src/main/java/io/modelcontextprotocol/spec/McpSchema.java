@@ -3523,6 +3523,43 @@ public final class McpSchema {
 	}
 
 	/**
+	 * Controls how the model uses tools during a {@code sampling/createMessage} request.
+	 * Introduced in the 2025-11-25 revision (SEP-1577).
+	 *
+	 * @param mode Controls the tool-use ability of the model. When {@code null} the
+	 * client applies the specification default of {@link Mode#AUTO}.
+	 */
+	@JsonInclude(JsonInclude.Include.NON_ABSENT)
+	@JsonIgnoreProperties(ignoreUnknown = true)
+	public record ToolChoice( // @formatter:off
+		@JsonProperty("mode") Mode mode) { // @formatter:on
+
+		/**
+		 * The tool-use mode requested for a sampling request.
+		 */
+		public enum Mode {
+
+		// @formatter:off
+			/** Model decides whether to use tools (specification default). */
+			@JsonProperty("auto") AUTO,
+			/** Model MUST use at least one tool before completing. */
+			@JsonProperty("required") REQUIRED,
+			/** Model MUST NOT use any tools. */
+			@JsonProperty("none") NONE
+		} // @formatter:on
+
+		/** Convenience instance for {@link Mode#AUTO}. */
+		public static final ToolChoice AUTO = new ToolChoice(Mode.AUTO);
+
+		/** Convenience instance for {@link Mode#REQUIRED}. */
+		public static final ToolChoice REQUIRED = new ToolChoice(Mode.REQUIRED);
+
+		/** Convenience instance for {@link Mode#NONE}. */
+		public static final ToolChoice NONE = new ToolChoice(Mode.NONE);
+
+	}
+
+	/**
 	 * A request from the server to sample an LLM via the client. The client has full
 	 * discretion over which model to select. The client should also inform the user
 	 * before beginning sampling, to allow them to inspect the request (human in the loop)
@@ -3543,6 +3580,13 @@ public final class McpSchema {
 	 * @param metadata Optional metadata to pass through to the LLM provider. The format
 	 * of this metadata is provider-specific
 	 * @param meta See specification for notes on _meta usage
+	 * @param tools Optional tools that the model may use during generation. Introduced in
+	 * the 2025-11-25 revision (SEP-1577). The client MUST return an error if this field
+	 * is provided but {@code ClientCapabilities.sampling.tools} is not declared
+	 * @param toolChoice Optional control over how the model uses tools. Introduced in the
+	 * 2025-11-25 revision (SEP-1577). Defaults to {@link ToolChoice.Mode#AUTO} when
+	 * absent. The client MUST return an error if this field is provided but
+	 * {@code ClientCapabilities.sampling.tools} is not declared
 	 * <p>
 	 * Note: {@code messages} and {@code maxTokens} are required by the MCP specification.
 	 * Deserialization accepts missing values and substitutes defaults to avoid breaking
@@ -3559,7 +3603,9 @@ public final class McpSchema {
 		@JsonProperty("maxTokens") Integer maxTokens,
 		@JsonProperty("stopSequences") List<String> stopSequences,
 		@JsonProperty("metadata") Map<String, Object> metadata,
-		@JsonProperty("_meta") Map<String, Object> meta) implements Request { // @formatter:on
+		@JsonProperty("_meta") Map<String, Object> meta,
+		@JsonProperty("tools") List<Tool> tools,
+		@JsonProperty("toolChoice") ToolChoice toolChoice) implements Request { // @formatter:on
 
 		public CreateMessageRequest {
 			Assert.notNull(messages, "messages must not be null");
@@ -3573,8 +3619,8 @@ public final class McpSchema {
 				@JsonProperty("includeContext") ContextInclusionStrategy includeContext,
 				@JsonProperty("temperature") Double temperature, @JsonProperty("maxTokens") Integer maxTokens,
 				@JsonProperty("stopSequences") List<String> stopSequences,
-				@JsonProperty("metadata") Map<String, Object> metadata,
-				@JsonProperty("_meta") Map<String, Object> meta) {
+				@JsonProperty("metadata") Map<String, Object> metadata, @JsonProperty("_meta") Map<String, Object> meta,
+				@JsonProperty("tools") List<Tool> tools, @JsonProperty("toolChoice") ToolChoice toolChoice) {
 			if (messages == null || maxTokens == null) {
 				List<String> missing = new ArrayList<>();
 				if (messages == null) {
@@ -3589,7 +3635,15 @@ public final class McpSchema {
 						String.join(", ", missing));
 			}
 			return new CreateMessageRequest(messages, modelPreferences, systemPrompt, includeContext, temperature,
-					maxTokens, stopSequences, metadata, meta);
+					maxTokens, stopSequences, metadata, meta, tools, toolChoice);
+		}
+
+		// backwards compatibility constructor (pre 2025-11-25 tool calling in sampling)
+		public CreateMessageRequest(List<SamplingMessage> messages, ModelPreferences modelPreferences,
+				String systemPrompt, ContextInclusionStrategy includeContext, Double temperature, Integer maxTokens,
+				List<String> stopSequences, Map<String, Object> metadata, Map<String, Object> meta) {
+			this(messages, modelPreferences, systemPrompt, includeContext, temperature, maxTokens, stopSequences,
+					metadata, meta, null, null);
 		}
 
 		// backwards compatibility constructor
@@ -3597,7 +3651,7 @@ public final class McpSchema {
 				String systemPrompt, ContextInclusionStrategy includeContext, Double temperature, Integer maxTokens,
 				List<String> stopSequences, Map<String, Object> metadata) {
 			this(messages, modelPreferences, systemPrompt, includeContext, temperature, maxTokens, stopSequences,
-					metadata, null);
+					metadata, null, null, null);
 		}
 
 		public enum ContextInclusionStrategy {
@@ -3639,6 +3693,10 @@ public final class McpSchema {
 			private Map<String, Object> metadata;
 
 			private Map<String, Object> meta;
+
+			private List<Tool> tools;
+
+			private ToolChoice toolChoice;
 
 			/**
 			 * @deprecated Use {@link CreateMessageRequest#builder(List, int)} factory
@@ -3708,11 +3766,34 @@ public final class McpSchema {
 				return this;
 			}
 
+			/**
+			 * Tools that the model may use during generation. Introduced in the
+			 * 2025-11-25 revision (SEP-1577).
+			 * @param tools the tools to expose to the model, or {@code null} to omit
+			 * @return this builder
+			 */
+			public Builder tools(List<Tool> tools) {
+				this.tools = tools;
+				return this;
+			}
+
+			/**
+			 * Controls how the model uses tools during generation. Introduced in the
+			 * 2025-11-25 revision (SEP-1577).
+			 * @param toolChoice the tool-choice policy, or {@code null} to omit (client
+			 * applies the specification default of {@link ToolChoice.Mode#AUTO})
+			 * @return this builder
+			 */
+			public Builder toolChoice(ToolChoice toolChoice) {
+				this.toolChoice = toolChoice;
+				return this;
+			}
+
 			public CreateMessageRequest build() {
 				Assert.notNull(messages, "messages must not be null");
 				Assert.notNull(maxTokens, "maxTokens must not be null");
 				return new CreateMessageRequest(messages, modelPreferences, systemPrompt, includeContext, temperature,
-						maxTokens, stopSequences, metadata, meta);
+						maxTokens, stopSequences, metadata, meta, tools, toolChoice);
 			}
 
 		}

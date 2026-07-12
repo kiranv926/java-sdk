@@ -1501,6 +1501,95 @@ public class McpSchemaTests {
 							{"messages":[{"role":"user","content":{"type":"text","text":"User message"}}],"modelPreferences":{"hints":[{"name":"gpt-4"}],"costPriority":0.3,"speedPriority":0.7,"intelligencePriority":0.9},"systemPrompt":"You are a helpful assistant","includeContext":"thisServer","temperature":0.7,"maxTokens":1000,"stopSequences":["STOP","END"],"metadata":{"session":"test-session"}}"""));
 	}
 
+	// Tool calling in sampling (2025-11-25 / SEP-1577)
+
+	@Test
+	void testCreateMessageRequestWithToolsAndToolChoice() throws Exception {
+		McpSchema.SamplingMessage message = McpSchema.SamplingMessage
+			.builder(McpSchema.Role.USER, McpSchema.TextContent.builder("What is the weather?").build())
+			.build();
+
+		McpSchema.Tool tool = McpSchema.Tool
+			.builder("get_weather", Map.of("type", "object", "properties", Map.of("location", Map.of("type", "string")),
+					"required", List.of("location")))
+			.description("Get the weather for a location")
+			.build();
+
+		McpSchema.CreateMessageRequest request = McpSchema.CreateMessageRequest
+			.builder(Collections.singletonList(message), 1000)
+			.tools(List.of(tool))
+			.toolChoice(McpSchema.ToolChoice.REQUIRED)
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(request);
+
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(
+					json("""
+							{"messages":[{"role":"user","content":{"type":"text","text":"What is the weather?"}}],"maxTokens":1000,"tools":[{"name":"get_weather","description":"Get the weather for a location","inputSchema":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}],"toolChoice":{"mode":"required"}}"""));
+
+		// Round trip
+		McpSchema.CreateMessageRequest parsed = JSON_MAPPER.readValue(value, McpSchema.CreateMessageRequest.class);
+		assertThat(parsed.tools()).hasSize(1);
+		assertThat(parsed.tools().get(0).name()).isEqualTo("get_weather");
+		assertThat(parsed.toolChoice()).isEqualTo(McpSchema.ToolChoice.REQUIRED);
+		assertThat(parsed.toolChoice().mode()).isEqualTo(McpSchema.ToolChoice.Mode.REQUIRED);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "auto", "required", "none" })
+	void testToolChoiceModeRoundTrip(String mode) throws Exception {
+		McpSchema.ToolChoice.Mode expected = McpSchema.ToolChoice.Mode.valueOf(mode.toUpperCase());
+		McpSchema.ToolChoice toolChoice = new McpSchema.ToolChoice(expected);
+
+		String value = JSON_MAPPER.writeValueAsString(toolChoice);
+		assertThatJson(value).isObject().isEqualTo(json("{\"mode\":\"" + mode + "\"}"));
+
+		McpSchema.ToolChoice parsed = JSON_MAPPER.readValue(value, McpSchema.ToolChoice.class);
+		assertThat(parsed.mode()).isEqualTo(expected);
+	}
+
+	@Test
+	void testToolChoiceWithNullModeOmitsField() throws Exception {
+		String value = JSON_MAPPER.writeValueAsString(new McpSchema.ToolChoice(null));
+		assertThat(value).doesNotContain("mode");
+	}
+
+	@Test
+	void testToolChoiceToleratesUnknownFields() throws Exception {
+		McpSchema.ToolChoice parsed = JSON_MAPPER.readValue("""
+				{"mode":"auto","futureField":42}""", McpSchema.ToolChoice.class);
+		assertThat(parsed.mode()).isEqualTo(McpSchema.ToolChoice.Mode.AUTO);
+	}
+
+	@Test
+	void testCreateMessageRequestOmitsNullToolsAndToolChoice() throws Exception {
+		McpSchema.SamplingMessage message = McpSchema.SamplingMessage
+			.builder(McpSchema.Role.USER, McpSchema.TextContent.builder("hi").build())
+			.build();
+
+		McpSchema.CreateMessageRequest request = McpSchema.CreateMessageRequest
+			.builder(Collections.singletonList(message), 100)
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(request);
+		assertThat(value).doesNotContain("tools").doesNotContain("toolChoice");
+		assertThat(request.tools()).isNull();
+		assertThat(request.toolChoice()).isNull();
+	}
+
+	@Test
+	void testCreateMessageRequestDeserializesWithoutToolsAndToolChoice() throws Exception {
+		McpSchema.CreateMessageRequest request = JSON_MAPPER.readValue("""
+				{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":100}""",
+				McpSchema.CreateMessageRequest.class);
+
+		assertThat(request.tools()).isNull();
+		assertThat(request.toolChoice()).isNull();
+	}
+
 	@Test
 	void testSamplingMessageDeserializationWithMissingFields() throws Exception {
 		McpSchema.SamplingMessage message = JSON_MAPPER.readValue("{}", McpSchema.SamplingMessage.class);
