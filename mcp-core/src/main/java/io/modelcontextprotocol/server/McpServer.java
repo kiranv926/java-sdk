@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 
+import io.modelcontextprotocol.common.McpMetaPropagator;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -246,7 +247,8 @@ public interface McpServer {
 			validateAsyncToolSchemas(jsonSchemaValidator, this.tools);
 
 			return new McpAsyncServer(transportProvider, jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper,
-					features, requestTimeout, uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs);
+					features, requestTimeout, uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs,
+					this.metaPropagator);
 		}
 
 	}
@@ -275,7 +277,8 @@ public interface McpServer {
 			validateAsyncToolSchemas(jsonSchemaValidator, this.tools);
 
 			return new McpAsyncServer(transportProvider, jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper,
-					features, requestTimeout, uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs);
+					features, requestTimeout, uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs,
+					this.metaPropagator);
 		}
 
 	}
@@ -343,7 +346,25 @@ public interface McpServer {
 
 		Duration requestTimeout = Duration.ofHours(10); // Default timeout
 
+		McpMetaPropagator metaPropagator = McpMetaPropagator.NOOP;
+
 		public abstract McpAsyncServer build();
+
+		/**
+		 * Sets the {@link McpMetaPropagator} used to extract cross-cutting context (e.g.
+		 * W3C trace context per SEP-414) from the {@code _meta} of incoming requests and
+		 * notifications into the Reactor context in which handlers run. The SDK ships no
+		 * telemetry implementation; when unset, the no-op default leaves the dispatch
+		 * path unchanged.
+		 * @param metaPropagator The propagator to use. Must not be null.
+		 * @return This builder instance for method chaining
+		 * @throws IllegalArgumentException if metaPropagator is null
+		 */
+		public AsyncSpecification<S> metaPropagator(McpMetaPropagator metaPropagator) {
+			Assert.notNull(metaPropagator, "metaPropagator must not be null");
+			this.metaPropagator = metaPropagator;
+			return this;
+		}
 
 		/**
 		 * Sets the URI template manager factory to use for creating URI templates. This
@@ -841,7 +862,7 @@ public interface McpServer {
 
 			var asyncServer = new McpAsyncServer(transportProvider,
 					jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper, asyncFeatures, requestTimeout,
-					uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs);
+					uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs, this.metaPropagator);
 			return new McpSyncServer(asyncServer, this.immediateExecution);
 		}
 
@@ -875,7 +896,7 @@ public interface McpServer {
 
 			var asyncServer = new McpAsyncServer(transportProvider,
 					jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper, asyncFeatures, this.requestTimeout,
-					this.uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs);
+					this.uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs, this.metaPropagator);
 			return new McpSyncServer(asyncServer, this.immediateExecution);
 		}
 
@@ -946,7 +967,25 @@ public interface McpServer {
 
 		boolean immediateExecution = false;
 
+		McpMetaPropagator metaPropagator = McpMetaPropagator.NOOP;
+
 		public abstract McpSyncServer build();
+
+		/**
+		 * Sets the {@link McpMetaPropagator} used to extract cross-cutting context (e.g.
+		 * W3C trace context per SEP-414) from the {@code _meta} of incoming requests and
+		 * notifications into the Reactor context in which handlers run. The SDK ships no
+		 * telemetry implementation; when unset, the no-op default leaves the dispatch
+		 * path unchanged.
+		 * @param metaPropagator The propagator to use. Must not be null.
+		 * @return This builder instance for method chaining
+		 * @throws IllegalArgumentException if metaPropagator is null
+		 */
+		public SyncSpecification<S> metaPropagator(McpMetaPropagator metaPropagator) {
+			Assert.notNull(metaPropagator, "metaPropagator must not be null");
+			this.metaPropagator = metaPropagator;
+			return this;
+		}
 
 		/**
 		 * Sets the URI template manager factory to use for creating URI templates. This

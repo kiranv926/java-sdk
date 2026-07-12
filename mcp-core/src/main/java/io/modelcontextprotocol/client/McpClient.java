@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import io.modelcontextprotocol.common.McpMetaPropagator;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
@@ -201,6 +202,8 @@ public interface McpClient {
 		private boolean enableCallToolSchemaCaching = false; // Default to false
 
 		private boolean applyElicitationDefaults = false; // Default to false
+
+		private McpMetaPropagator metaPropagator = McpMetaPropagator.NOOP;
 
 		private SyncSpec(McpClientTransport transport) {
 			Assert.notNull(transport, "Transport must not be null");
@@ -545,6 +548,21 @@ public interface McpClient {
 		}
 
 		/**
+		 * Sets the {@link McpMetaPropagator} used to inject cross-cutting context (e.g.
+		 * W3C trace context per SEP-414) into the {@code _meta} of outgoing requests and
+		 * notifications. The SDK ships no telemetry implementation; when unset, the no-op
+		 * default leaves {@code _meta} untouched and the send path allocation-free.
+		 * @param metaPropagator the propagator to use. Must not be null.
+		 * @return This builder instance for method chaining
+		 * @throws IllegalArgumentException if metaPropagator is null
+		 */
+		public SyncSpec metaPropagator(McpMetaPropagator metaPropagator) {
+			Assert.notNull(metaPropagator, "metaPropagator must not be null");
+			this.metaPropagator = metaPropagator;
+			return this;
+		}
+
+		/**
 		 * Create an instance of {@link McpSyncClient} with the provided configurations or
 		 * sensible defaults.
 		 * @return a new instance of {@link McpSyncClient}.
@@ -560,7 +578,7 @@ public interface McpClient {
 
 			return new McpSyncClient(new McpAsyncClient(transport, this.requestTimeout, this.initializationTimeout,
 					jsonSchemaValidator != null ? jsonSchemaValidator : McpJsonDefaults.getSchemaValidator(),
-					asyncFeatures), this.contextProvider);
+					asyncFeatures, this.metaPropagator), this.contextProvider);
 		}
 
 	}
@@ -620,6 +638,8 @@ public interface McpClient {
 		private boolean enableCallToolSchemaCaching = false; // Default to false
 
 		private boolean applyElicitationDefaults = false; // Default to false
+
+		private McpMetaPropagator metaPropagator = McpMetaPropagator.NOOP;
 
 		private AsyncSpec(McpClientTransport transport) {
 			Assert.notNull(transport, "Transport must not be null");
@@ -951,6 +971,21 @@ public interface McpClient {
 		}
 
 		/**
+		 * Sets the {@link McpMetaPropagator} used to inject cross-cutting context (e.g.
+		 * W3C trace context per SEP-414) into the {@code _meta} of outgoing requests and
+		 * notifications. The SDK ships no telemetry implementation; when unset, the no-op
+		 * default leaves {@code _meta} untouched and the send path allocation-free.
+		 * @param metaPropagator the propagator to use. Must not be null.
+		 * @return This builder instance for method chaining
+		 * @throws IllegalArgumentException if metaPropagator is null
+		 */
+		public AsyncSpec metaPropagator(McpMetaPropagator metaPropagator) {
+			Assert.notNull(metaPropagator, "metaPropagator must not be null");
+			this.metaPropagator = metaPropagator;
+			return this;
+		}
+
+		/**
 		 * Create an instance of {@link McpAsyncClient} with the provided configurations
 		 * or sensible defaults.
 		 * @return a new instance of {@link McpAsyncClient}.
@@ -965,7 +1000,8 @@ public interface McpClient {
 							this.promptsChangeConsumers, this.loggingConsumers, this.progressConsumers,
 							this.elicitationCompleteConsumers, this.samplingHandler, this.formElicitationHandler,
 							this.urlElicitationHandler, this.enableCallToolSchemaCaching,
-							this.applyElicitationDefaults));
+							this.applyElicitationDefaults),
+					this.metaPropagator);
 		}
 
 	}
