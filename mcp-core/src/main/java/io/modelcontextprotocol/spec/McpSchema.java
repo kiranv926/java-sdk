@@ -181,6 +181,12 @@ public final class McpSchema {
 	public static final class MetaKeys {
 
 		/**
+		 * Name of the JSON field ({@code _meta}) that carries the reserved keys on MCP
+		 * requests, notifications and results.
+		 */
+		public static final String META_FIELD = "_meta";
+
+		/**
 		 * Reserved {@code _meta} key carrying the incoming trace context in the
 		 * <a href="https://www.w3.org/TR/trace-context/#traceparent-header">W3C Trace
 		 * Context {@code traceparent}</a> format, per
