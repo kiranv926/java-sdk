@@ -18,6 +18,7 @@ import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
+import io.modelcontextprotocol.server.observation.McpObservationHandler;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpServerTransportProvider;
@@ -248,7 +249,7 @@ public interface McpServer {
 
 			return new McpAsyncServer(transportProvider, jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper,
 					features, requestTimeout, uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs,
-					this.metaPropagator);
+					this.metaPropagator, this.observationHandler);
 		}
 
 	}
@@ -278,7 +279,7 @@ public interface McpServer {
 
 			return new McpAsyncServer(transportProvider, jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper,
 					features, requestTimeout, uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs,
-					this.metaPropagator);
+					this.metaPropagator, this.observationHandler);
 		}
 
 	}
@@ -348,6 +349,8 @@ public interface McpServer {
 
 		McpMetaPropagator metaPropagator = McpMetaPropagator.NOOP;
 
+		McpObservationHandler observationHandler = McpObservationHandler.NOOP;
+
 		public abstract McpAsyncServer build();
 
 		/**
@@ -363,6 +366,23 @@ public interface McpServer {
 		public AsyncSpecification<S> metaPropagator(McpMetaPropagator metaPropagator) {
 			Assert.notNull(metaPropagator, "metaPropagator must not be null");
 			this.metaPropagator = metaPropagator;
+			return this;
+		}
+
+		/**
+		 * Sets the {@link McpObservationHandler} that receives golden-signal operation
+		 * lifecycle events and per-{@code tools/call} deterministic quality observations
+		 * at the dispatch seam. The SDK ships no telemetry implementation; when unset,
+		 * the no-op default leaves the dispatch path unchanged and allocation-free. A
+		 * reference Micrometer/OpenTelemetry implementation lives in the optional
+		 * {@code mcp-observation} module.
+		 * @param observationHandler The observation handler to use. Must not be null.
+		 * @return This builder instance for method chaining
+		 * @throws IllegalArgumentException if observationHandler is null
+		 */
+		public AsyncSpecification<S> observationHandler(McpObservationHandler observationHandler) {
+			Assert.notNull(observationHandler, "observationHandler must not be null");
+			this.observationHandler = observationHandler;
 			return this;
 		}
 
@@ -862,7 +882,8 @@ public interface McpServer {
 
 			var asyncServer = new McpAsyncServer(transportProvider,
 					jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper, asyncFeatures, requestTimeout,
-					uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs, this.metaPropagator);
+					uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs, this.metaPropagator,
+					this.observationHandler);
 			return new McpSyncServer(asyncServer, this.immediateExecution);
 		}
 
@@ -896,7 +917,8 @@ public interface McpServer {
 
 			var asyncServer = new McpAsyncServer(transportProvider,
 					jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper, asyncFeatures, this.requestTimeout,
-					this.uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs, this.metaPropagator);
+					this.uriTemplateManagerFactory, jsonSchemaValidator, validateToolInputs, this.metaPropagator,
+					this.observationHandler);
 			return new McpSyncServer(asyncServer, this.immediateExecution);
 		}
 
@@ -969,6 +991,8 @@ public interface McpServer {
 
 		McpMetaPropagator metaPropagator = McpMetaPropagator.NOOP;
 
+		McpObservationHandler observationHandler = McpObservationHandler.NOOP;
+
 		public abstract McpSyncServer build();
 
 		/**
@@ -984,6 +1008,23 @@ public interface McpServer {
 		public SyncSpecification<S> metaPropagator(McpMetaPropagator metaPropagator) {
 			Assert.notNull(metaPropagator, "metaPropagator must not be null");
 			this.metaPropagator = metaPropagator;
+			return this;
+		}
+
+		/**
+		 * Sets the {@link McpObservationHandler} that receives golden-signal operation
+		 * lifecycle events and per-{@code tools/call} deterministic quality observations
+		 * at the dispatch seam. The SDK ships no telemetry implementation; when unset,
+		 * the no-op default leaves the dispatch path unchanged and allocation-free. A
+		 * reference Micrometer/OpenTelemetry implementation lives in the optional
+		 * {@code mcp-observation} module.
+		 * @param observationHandler The observation handler to use. Must not be null.
+		 * @return This builder instance for method chaining
+		 * @throws IllegalArgumentException if observationHandler is null
+		 */
+		public SyncSpecification<S> observationHandler(McpObservationHandler observationHandler) {
+			Assert.notNull(observationHandler, "observationHandler must not be null");
+			this.observationHandler = observationHandler;
 			return this;
 		}
 

@@ -20,6 +20,9 @@ import io.modelcontextprotocol.common.McpMetaPropagator;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
+import io.modelcontextprotocol.server.observation.McpObservationHandler;
+import io.modelcontextprotocol.server.observation.McpOperationContext;
+import io.modelcontextprotocol.server.observation.McpToolCallObservation;
 import io.modelcontextprotocol.spec.DefaultMcpStreamableServerSessionFactory;
 import io.modelcontextprotocol.spec.McpClientSession;
 import io.modelcontextprotocol.spec.McpError;
@@ -125,6 +128,10 @@ public class McpAsyncServer {
 
 	private final McpMetaPropagator metaPropagator;
 
+	private final McpObservationHandler observationHandler;
+
+	private final String transportLabel;
+
 	/**
 	 * Create a new McpAsyncServer with the given transport provider and capabilities.
 	 * @param mcpTransportProvider The transport layer implementation for MCP
@@ -134,11 +141,14 @@ public class McpAsyncServer {
 	 * @param metaPropagator propagator invoked on the dispatch path to extract
 	 * cross-cutting context from incoming {@code _meta}; use
 	 * {@link McpMetaPropagator#NOOP} to disable
+	 * @param observationHandler handler invoked on the dispatch path to emit
+	 * golden-signal and per-tool-call quality observations; use
+	 * {@link McpObservationHandler#NOOP} to disable
 	 */
 	McpAsyncServer(McpServerTransportProvider mcpTransportProvider, McpJsonMapper jsonMapper,
 			McpServerFeatures.Async features, Duration requestTimeout,
 			McpUriTemplateManagerFactory uriTemplateManagerFactory, JsonSchemaValidator jsonSchemaValidator,
-			boolean validateToolInputs, McpMetaPropagator metaPropagator) {
+			boolean validateToolInputs, McpMetaPropagator metaPropagator, McpObservationHandler observationHandler) {
 		this.mcpTransportProvider = mcpTransportProvider;
 		this.jsonMapper = jsonMapper;
 		this.serverInfo = features.serverInfo();
@@ -153,6 +163,8 @@ public class McpAsyncServer {
 		this.jsonSchemaValidator = jsonSchemaValidator;
 		this.validateToolInputs = validateToolInputs;
 		this.metaPropagator = (metaPropagator != null) ? metaPropagator : McpMetaPropagator.NOOP;
+		this.observationHandler = (observationHandler != null) ? observationHandler : McpObservationHandler.NOOP;
+		this.transportLabel = mcpTransportProvider.getClass().getSimpleName();
 
 		Map<String, McpRequestHandler<?>> requestHandlers = prepareRequestHandlers();
 		Map<String, McpNotificationHandler> notificationHandlers = prepareNotificationHandlers(features);
@@ -170,7 +182,7 @@ public class McpAsyncServer {
 	McpAsyncServer(McpStreamableServerTransportProvider mcpTransportProvider, McpJsonMapper jsonMapper,
 			McpServerFeatures.Async features, Duration requestTimeout,
 			McpUriTemplateManagerFactory uriTemplateManagerFactory, JsonSchemaValidator jsonSchemaValidator,
-			boolean validateToolInputs, McpMetaPropagator metaPropagator) {
+			boolean validateToolInputs, McpMetaPropagator metaPropagator, McpObservationHandler observationHandler) {
 		this.mcpTransportProvider = mcpTransportProvider;
 		this.jsonMapper = jsonMapper;
 		this.serverInfo = features.serverInfo();
@@ -185,6 +197,8 @@ public class McpAsyncServer {
 		this.jsonSchemaValidator = jsonSchemaValidator;
 		this.validateToolInputs = validateToolInputs;
 		this.metaPropagator = (metaPropagator != null) ? metaPropagator : McpMetaPropagator.NOOP;
+		this.observationHandler = (observationHandler != null) ? observationHandler : McpObservationHandler.NOOP;
+		this.transportLabel = mcpTransportProvider.getClass().getSimpleName();
 
 		Map<String, McpRequestHandler<?>> requestHandlers = prepareRequestHandlers();
 		Map<String, McpNotificationHandler> notificationHandlers = prepareNotificationHandlers(features);
@@ -254,7 +268,35 @@ public class McpAsyncServer {
 		if (this.serverCapabilities.completions() != null) {
 			requestHandlers.put(McpSchema.METHOD_COMPLETION_COMPLETE, completionCompleteRequestHandler());
 		}
+
+		// Wrap every request handler with operation-level golden-signal observation
+		// (mcp.server.operation.duration + mcp.server.active_operations). The wrap is
+		// skipped entirely - and the map is left untouched - when no observation handler
+		// is configured, keeping the default dispatch path allocation-free.
+		if (this.observationHandler != McpObservationHandler.NOOP) {
+			requestHandlers.replaceAll((method, handler) -> observed(method, handler));
+		}
 		return requestHandlers;
+	}
+
+	/**
+	 * Wraps a request handler so that each dispatch emits an
+	 * {@link McpObservationHandler#onOperationStart(McpOperationContext) operation start}
+	 * and closes the returned {@link McpObservationHandler.Scope scope} exactly once on
+	 * completion, error or cancellation - the golden-signal seam for
+	 * {@code mcp.server.operation.duration} and {@code mcp.server.active_operations}. The
+	 * {@code _meta}-extracted Reactor context (populated upstream by the session) is
+	 * already in scope, so an implementation that opens a span parents it correctly.
+	 */
+	private <T> McpRequestHandler<T> observed(String method, McpRequestHandler<T> delegate) {
+		return (exchange, params) -> Mono.defer(() -> {
+			McpObservationHandler.Scope scope = this.observationHandler
+				.onOperationStart(new McpOperationContext(method, this.transportLabel));
+			return delegate.handle(exchange, params)
+				.doOnError(error -> scope.close(error.getClass().getSimpleName()))
+				.doOnCancel(() -> scope.close("cancelled"))
+				.doOnSuccess(value -> scope.close(null));
+		});
 	}
 
 	// ---------------------------------------
@@ -557,11 +599,23 @@ public class McpAsyncServer {
 					new TypeRef<McpSchema.CallToolRequest>() {
 					});
 
+			// Deterministic, reference-free quality signals are computed once, here at
+			// the
+			// dispatch seam, reusing facts the SDK already decides (registry lookup,
+			// input validation, the returned result). No recomputation on the NOOP path.
+			boolean observe = this.observationHandler != McpObservationHandler.NOOP;
+			long startNanos = observe ? System.nanoTime() : 0L;
+
 			Optional<McpServerFeatures.AsyncToolSpecification> toolSpecification = this.tools.stream()
 				.filter(tr -> callToolRequest.name().equals(tr.tool().name()))
 				.findAny();
 
 			if (toolSpecification.isEmpty()) {
+				// mcp.tool.selection.valid == false
+				if (observe) {
+					this.observationHandler.onToolCall(
+							McpToolCallObservation.unresolved(callToolRequest.name(), elapsedSince(startNanos)));
+				}
 				return Mono.error(McpError.builder(McpSchema.ErrorCodes.INVALID_PARAMS)
 					.message("Unknown tool: invalid_tool_name")
 					.data("Tool not found: " + callToolRequest.name())
@@ -572,11 +626,53 @@ public class McpAsyncServer {
 			CallToolResult validationError = ToolInputValidator.validate(tool, callToolRequest.arguments(),
 					this.validateToolInputs, this.jsonSchemaValidator);
 			if (validationError != null) {
+				// resolved, but mcp.tool.arguments.schema_conformant == false (the SDK
+				// surfaces the failure as an isError result, not a transport error)
+				if (observe) {
+					this.observationHandler.onToolCall(new McpToolCallObservation(tool.name(), true, false, true, false,
+							true, elapsedSince(startNanos)));
+				}
 				return Mono.just(validationError);
 			}
 
-			return toolSpecification.get().callHandler().apply(exchange, callToolRequest);
+			Mono<CallToolResult> result = toolSpecification.get().callHandler().apply(exchange, callToolRequest);
+			if (!observe) {
+				return result;
+			}
+			return result
+				.doOnNext(callToolResult -> this.observationHandler.onToolCall(new McpToolCallObservation(tool.name(),
+						true, true, Boolean.TRUE.equals(callToolResult.isError()), isResultEmpty(callToolResult),
+						isOutputSchemaConformant(tool, callToolResult), elapsedSince(startNanos))));
 		};
+	}
+
+	private static Duration elapsedSince(long startNanos) {
+		return Duration.ofNanos(System.nanoTime() - startNanos);
+	}
+
+	/**
+	 * {@code mcp.tool.result.empty}: a result that carried neither content nor structured
+	 * content.
+	 */
+	private static boolean isResultEmpty(CallToolResult result) {
+		return Utils.isEmpty(result.content()) && result.structuredContent() == null;
+	}
+
+	/**
+	 * {@code mcp.tool.output.schema_conformant}: whether the structured output conforms
+	 * to the tool's declared {@code outputSchema}. Trivially {@code true} when the tool
+	 * declares no output schema, or when the result is already an error (error results
+	 * are not schema-checked).
+	 */
+	private boolean isOutputSchemaConformant(McpSchema.Tool tool, CallToolResult result) {
+		Map<String, Object> outputSchema = tool.outputSchema();
+		if (outputSchema == null || Boolean.TRUE.equals(result.isError())) {
+			return true;
+		}
+		if (result.structuredContent() == null) {
+			return false;
+		}
+		return this.jsonSchemaValidator.validate(outputSchema, result.structuredContent()).valid();
 	}
 
 	// ---------------------------------------
