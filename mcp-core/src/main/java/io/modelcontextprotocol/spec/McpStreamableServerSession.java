@@ -241,6 +241,52 @@ public class McpStreamableServerSession implements McpLoggableSession {
 	}
 
 	/**
+	 * Handle a client-initiated {@link McpSchema.JSONRPCRequest} and produce the single
+	 * terminal {@link McpSchema.JSONRPCResponse}, without opening an SSE stream.
+	 * <p>
+	 * This is the {@code application/json} counterpart of
+	 * {@link #responseStream(McpSchema.JSONRPCRequest, McpStreamableServerTransport)} and
+	 * is used by transports configured for JSON response mode (opt-in). The request
+	 * handler runs with an exchange that is <strong>not</strong> backed by an SSE stream:
+	 * the Streamable HTTP specification only permits an {@code application/json} reply
+	 * when the server has no additional messages to send for that request. Consequently,
+	 * any attempt by the handler to send a server-initiated request or notification
+	 * (progress or logging notifications, sampling or elicitation requests, ping, ...)
+	 * fails with an explicit error that is surfaced to the client as a JSON-RPC error
+	 * response. Such messages are neither silently dropped nor redirected to the
+	 * standalone listening SSE stream, both of which would be surprising. Handlers that
+	 * need to emit intermediate messages must be served with the default SSE response
+	 * mode.
+	 * @param jsonrpcRequest the MCP request triggering the handling
+	 * @return a Mono emitting the single JSON-RPC response (result or error)
+	 */
+	public Mono<McpSchema.JSONRPCResponse> responseAsJson(McpSchema.JSONRPCRequest jsonrpcRequest) {
+		return Mono.deferContextual(ctx -> {
+			McpTransportContext transportContext = ctx.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
+			McpRequestHandler<?> requestHandler = McpStreamableServerSession.this.requestHandlers
+				.get(jsonrpcRequest.method());
+			if (requestHandler == null) {
+				MethodNotFoundError error = getMethodNotFoundError(jsonrpcRequest.method());
+				return Mono.just(
+						McpSchema.JSONRPCResponse.error(jsonrpcRequest.id(), new McpSchema.JSONRPCResponse.JSONRPCError(
+								McpSchema.ErrorCodes.METHOD_NOT_FOUND, error.message(), error.data())));
+			}
+			McpLoggableSession jsonSession = new JsonResponseModeSession(this.id);
+			return requestHandler
+				.handle(new McpAsyncServerExchange(this.id, jsonSession, clientCapabilities.get(), clientInfo.get(),
+						transportContext, this.jsonSchemaValidator), jsonrpcRequest.params())
+				.map(result -> McpSchema.JSONRPCResponse.result(jsonrpcRequest.id(), result))
+				.onErrorResume(e -> {
+					McpSchema.JSONRPCResponse.JSONRPCError jsonRpcError = (e instanceof McpError mcpError
+							&& mcpError.getJsonRpcError() != null) ? mcpError.getJsonRpcError()
+									: new McpSchema.JSONRPCResponse.JSONRPCError(McpSchema.ErrorCodes.INTERNAL_ERROR,
+											e.getMessage(), McpError.aggregateExceptionMessages(e));
+					return Mono.just(McpSchema.JSONRPCResponse.error(jsonrpcRequest.id(), jsonRpcError));
+				});
+		});
+	}
+
+	/**
 	 * Handle the MCP notification.
 	 * @param notification MCP notification
 	 * @return Mono which completes upon succesful handling
@@ -461,6 +507,65 @@ public class McpStreamableServerSession implements McpLoggableSession {
 					McpStreamableServerSession.this.missingMcpTransportSession);
 			McpStreamableServerSession.this.requestIdToStream.values().removeIf(this::equals);
 			this.transport.close();
+		}
+
+	}
+
+	/**
+	 * A {@link McpLoggableSession} used while producing an {@code application/json}
+	 * response for a client request in JSON response mode. Because that mode carries no
+	 * SSE stream for the request, any server-initiated request or notification emitted by
+	 * the handler fails with an explicit, actionable error rather than being silently
+	 * dropped or misrouted to the standalone listening stream. It mirrors the
+	 * fail-explicit contract of {@link MissingMcpTransportSession} with a message
+	 * specific to JSON response mode.
+	 */
+	private static final class JsonResponseModeSession implements McpLoggableSession {
+
+		private final String sessionId;
+
+		private volatile McpSchema.LoggingLevel minLoggingLevel = McpSchema.LoggingLevel.INFO;
+
+		private JsonResponseModeSession(String sessionId) {
+			this.sessionId = sessionId;
+		}
+
+		private <T> Mono<T> unsupported() {
+			return Mono.error(new IllegalStateException(
+					"Server-initiated requests and notifications are not supported in JSON response mode (session "
+							+ this.sessionId
+							+ "). Disable jsonResponse to use the default SSE response mode when the handler needs to "
+							+ "send progress/logging notifications or sampling/elicitation requests."));
+		}
+
+		@Override
+		public <T> Mono<T> sendRequest(String method, Object requestParams, TypeRef<T> typeRef) {
+			return unsupported();
+		}
+
+		@Override
+		public Mono<Void> sendNotification(String method, Object params) {
+			return unsupported();
+		}
+
+		@Override
+		public Mono<Void> closeGracefully() {
+			return Mono.empty();
+		}
+
+		@Override
+		public void close() {
+		}
+
+		@Override
+		public void setMinLoggingLevel(McpSchema.LoggingLevel minLoggingLevel) {
+			Assert.notNull(minLoggingLevel, "minLoggingLevel must not be null");
+			this.minLoggingLevel = minLoggingLevel;
+		}
+
+		@Override
+		public boolean isNotificationForLevelAllowed(McpSchema.LoggingLevel loggingLevel) {
+			return loggingLevel.level() >= this.minLoggingLevel.level();
 		}
 
 	}

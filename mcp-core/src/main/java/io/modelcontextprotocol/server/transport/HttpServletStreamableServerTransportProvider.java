@@ -98,6 +98,13 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 	 */
 	private final boolean disallowDelete;
 
+	/**
+	 * Flag indicating whether client-initiated JSON-RPC requests are answered with a
+	 * single {@code application/json} response instead of opening an SSE stream. Opt-in,
+	 * defaults to {@code false} (SSE).
+	 */
+	private final boolean jsonResponse;
+
 	private final McpJsonMapper jsonMapper;
 
 	private McpStreamableServerSession.Factory sessionFactory;
@@ -136,11 +143,13 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 	 * @param keepAliveInterval The interval for keep-alive pings. If null, no keep-alive
 	 * will be scheduled.
 	 * @param securityValidator The security validator for validating HTTP requests.
+	 * @param jsonResponse Whether client-initiated JSON-RPC requests are answered with a
+	 * single {@code application/json} response instead of opening an SSE stream.
 	 * @throws IllegalArgumentException if any parameter is null
 	 */
 	private HttpServletStreamableServerTransportProvider(McpJsonMapper jsonMapper, String mcpEndpoint,
 			boolean disallowDelete, McpTransportContextExtractor<HttpServletRequest> contextExtractor,
-			Duration keepAliveInterval, ServerTransportSecurityValidator securityValidator) {
+			Duration keepAliveInterval, ServerTransportSecurityValidator securityValidator, boolean jsonResponse) {
 		Assert.notNull(jsonMapper, "JsonMapper must not be null");
 		Assert.notNull(mcpEndpoint, "MCP endpoint must not be null");
 		Assert.notNull(contextExtractor, "Context extractor must not be null");
@@ -151,6 +160,7 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 		this.disallowDelete = disallowDelete;
 		this.contextExtractor = contextExtractor;
 		this.securityValidator = securityValidator;
+		this.jsonResponse = jsonResponse;
 
 		if (keepAliveInterval != null) {
 
@@ -508,26 +518,45 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 				response.setStatus(HttpServletResponse.SC_ACCEPTED);
 			}
 			else if (message instanceof McpSchema.JSONRPCRequest jsonrpcRequest) {
-				// For streaming responses, we need to return SSE
-				response.setContentType(TEXT_EVENT_STREAM);
-				response.setCharacterEncoding(UTF_8);
-				response.setHeader("Cache-Control", "no-cache");
-				response.setHeader("Connection", "keep-alive");
-
-				AsyncContext asyncContext = request.startAsync();
-				asyncContext.setTimeout(0);
-
-				HttpServletStreamableMcpSessionTransport sessionTransport = new HttpServletStreamableMcpSessionTransport(
-						sessionId, asyncContext, response.getWriter());
-
-				try {
-					session.responseStream(jsonrpcRequest, sessionTransport)
+				if (this.jsonResponse) {
+					// JSON response mode (opt-in): buffer the single JSON-RPC response
+					// and
+					// return it as application/json instead of opening an SSE stream, as
+					// permitted by the Streamable HTTP spec (2025-06-18, section 2.1.5).
+					McpSchema.JSONRPCResponse jsonrpcResponse = session.responseAsJson(jsonrpcRequest)
 						.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
 						.block();
+
+					response.setContentType(APPLICATION_JSON);
+					response.setCharacterEncoding(UTF_8);
+					response.setStatus(HttpServletResponse.SC_OK);
+
+					PrintWriter writer = response.getWriter();
+					writer.write(jsonMapper.writeValueAsString(jsonrpcResponse));
+					writer.flush();
 				}
-				catch (Exception e) {
-					logger.error("Failed to handle request stream: {}", e.getMessage());
-					asyncContext.complete();
+				else {
+					// For streaming responses, we need to return SSE
+					response.setContentType(TEXT_EVENT_STREAM);
+					response.setCharacterEncoding(UTF_8);
+					response.setHeader("Cache-Control", "no-cache");
+					response.setHeader("Connection", "keep-alive");
+
+					AsyncContext asyncContext = request.startAsync();
+					asyncContext.setTimeout(0);
+
+					HttpServletStreamableMcpSessionTransport sessionTransport = new HttpServletStreamableMcpSessionTransport(
+							sessionId, asyncContext, response.getWriter());
+
+					try {
+						session.responseStream(jsonrpcRequest, sessionTransport)
+							.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+							.block();
+					}
+					catch (Exception e) {
+						logger.error("Failed to handle request stream: {}", e.getMessage());
+						asyncContext.complete();
+					}
 				}
 			}
 			else {
@@ -830,6 +859,8 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 
 		private ServerTransportSecurityValidator securityValidator = ServerTransportSecurityValidator.NOOP;
 
+		private boolean jsonResponse = false;
+
 		/**
 		 * Sets the JsonMapper to use for JSON serialization/deserialization of MCP
 		 * messages.
@@ -902,6 +933,31 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 		}
 
 		/**
+		 * Sets whether client-initiated JSON-RPC requests are answered with a single
+		 * {@code application/json} response instead of opening an SSE stream.
+		 * <p>
+		 * This is an opt-in optimization permitted by the Streamable HTTP specification
+		 * (2025-06-18, section 2.1.5): a server may reply to a JSON-RPC request with
+		 * either {@code text/event-stream} or {@code application/json}. It defaults to
+		 * {@code false}, preserving the existing SSE behavior with zero impact on current
+		 * deployments. The standalone SSE stream (HTTP GET on the same endpoint) for
+		 * server-initiated messages is unaffected.
+		 * <p>
+		 * When enabled, request handlers must not send server-initiated requests or
+		 * notifications (progress/logging notifications, sampling/elicitation requests),
+		 * since JSON response mode has no per-request stream to carry them; such attempts
+		 * fail with an explicit JSON-RPC error rather than being silently dropped. Serve
+		 * those handlers with the default SSE response mode instead.
+		 * @param jsonResponse {@code true} to return {@code application/json},
+		 * {@code false} (default) to open an SSE stream
+		 * @return this builder instance
+		 */
+		public Builder jsonResponse(boolean jsonResponse) {
+			this.jsonResponse = jsonResponse;
+			return this;
+		}
+
+		/**
 		 * Builds a new instance of {@link HttpServletStreamableServerTransportProvider}
 		 * with the configured settings.
 		 * @return A new HttpServletStreamableServerTransportProvider instance
@@ -911,7 +967,7 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 			Assert.notNull(this.mcpEndpoint, "MCP endpoint must be set");
 			return new HttpServletStreamableServerTransportProvider(
 					jsonMapper == null ? McpJsonDefaults.getMapper() : jsonMapper, mcpEndpoint, disallowDelete,
-					contextExtractor, keepAliveInterval, securityValidator);
+					contextExtractor, keepAliveInterval, securityValidator, jsonResponse);
 		}
 
 	}
