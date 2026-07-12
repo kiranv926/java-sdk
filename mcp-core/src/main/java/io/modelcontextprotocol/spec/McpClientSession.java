@@ -4,6 +4,7 @@
 
 package io.modelcontextprotocol.spec;
 
+import io.modelcontextprotocol.common.McpMetaPropagator;
 import io.modelcontextprotocol.json.TypeRef;
 import io.modelcontextprotocol.util.Assert;
 import org.reactivestreams.Publisher;
@@ -11,8 +12,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.MonoSink;
+import reactor.util.context.ContextView;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,11 +44,20 @@ public class McpClientSession implements McpSession {
 
 	private static final Logger logger = LoggerFactory.getLogger(McpClientSession.class);
 
+	private static final TypeRef<Map<String, Object>> MAP_TYPE_REF = new TypeRef<>() {
+	};
+
 	/** Duration to wait for request responses before timing out */
 	private final Duration requestTimeout;
 
 	/** Transport layer implementation for message exchange */
 	private final McpClientTransport transport;
+
+	/**
+	 * Propagates cross-cutting context into outgoing {@code _meta};
+	 * {@link McpMetaPropagator#NOOP} by default.
+	 */
+	private final McpMetaPropagator metaPropagator;
 
 	/** Map of pending responses keyed by request ID */
 	private final ConcurrentHashMap<Object, MonoSink<McpSchema.JSONRPCResponse>> pendingResponses = new ConcurrentHashMap<>();
@@ -108,14 +120,34 @@ public class McpClientSession implements McpSession {
 	public McpClientSession(Duration requestTimeout, McpClientTransport transport,
 			Map<String, RequestHandler<?>> requestHandlers, Map<String, NotificationHandler> notificationHandlers,
 			Function<? super Mono<Void>, ? extends Publisher<Void>> connectHook) {
+		this(requestTimeout, transport, requestHandlers, notificationHandlers, connectHook, McpMetaPropagator.NOOP);
+	}
+
+	/**
+	 * Creates a new McpClientSession with the specified configuration, handlers and
+	 * {@code _meta} propagator.
+	 * @param requestTimeout Duration to wait for responses
+	 * @param transport Transport implementation for message exchange
+	 * @param requestHandlers Map of method names to request handlers
+	 * @param notificationHandlers Map of method names to notification handlers
+	 * @param connectHook Hook that allows transforming the connection Publisher prior to
+	 * subscribing
+	 * @param metaPropagator propagator invoked on the send path to inject cross-cutting
+	 * context into outgoing {@code _meta}; use {@link McpMetaPropagator#NOOP} to disable
+	 */
+	public McpClientSession(Duration requestTimeout, McpClientTransport transport,
+			Map<String, RequestHandler<?>> requestHandlers, Map<String, NotificationHandler> notificationHandlers,
+			Function<? super Mono<Void>, ? extends Publisher<Void>> connectHook, McpMetaPropagator metaPropagator) {
 
 		Assert.notNull(requestTimeout, "The requestTimeout can not be null");
 		Assert.notNull(transport, "The transport can not be null");
 		Assert.notNull(requestHandlers, "The requestHandlers can not be null");
 		Assert.notNull(notificationHandlers, "The notificationHandlers can not be null");
+		Assert.notNull(metaPropagator, "The metaPropagator can not be null");
 
 		this.requestTimeout = requestTimeout;
 		this.transport = transport;
+		this.metaPropagator = metaPropagator;
 		this.requestHandlers.putAll(requestHandlers);
 		this.notificationHandlers.putAll(notificationHandlers);
 
@@ -258,7 +290,8 @@ public class McpClientSession implements McpSession {
 		return Mono.deferContextual(ctx -> Mono.<McpSchema.JSONRPCResponse>create(pendingResponseSink -> {
 			logger.debug("Sending message for method {}", method);
 			this.pendingResponses.put(requestId, pendingResponseSink);
-			McpSchema.JSONRPCRequest jsonrpcRequest = new McpSchema.JSONRPCRequest(method, requestId, requestParams);
+			Object params = injectMeta(method, requestParams, ctx);
+			McpSchema.JSONRPCRequest jsonrpcRequest = new McpSchema.JSONRPCRequest(method, requestId, params);
 			this.transport.sendMessage(jsonrpcRequest).contextWrite(ctx).subscribe(v -> {
 			}, error -> {
 				this.pendingResponses.remove(requestId);
@@ -289,8 +322,44 @@ public class McpClientSession implements McpSession {
 	 */
 	@Override
 	public Mono<Void> sendNotification(String method, Object params) {
-		McpSchema.JSONRPCNotification jsonrpcNotification = new McpSchema.JSONRPCNotification(method, params);
-		return this.transport.sendMessage(jsonrpcNotification);
+		if (this.metaPropagator == McpMetaPropagator.NOOP) {
+			return this.transport.sendMessage(new McpSchema.JSONRPCNotification(method, params));
+		}
+		return Mono.deferContextual(ctx -> {
+			Object injected = injectMeta(method, params, ctx);
+			return this.transport.sendMessage(new McpSchema.JSONRPCNotification(method, injected));
+		});
+	}
+
+	/**
+	 * Merges any propagator-injected entries into the outgoing message's {@code _meta}.
+	 * The default {@link McpMetaPropagator#NOOP} path returns {@code params} unchanged
+	 * without any allocation. When entries are injected, the typed params record is
+	 * rebuilt as a {@link Map} (via the transport's existing value conversion) so the
+	 * merged {@code
+	 * _meta} rides along on the wire without any change to the immutable schema records
+	 * or to the JSON serializers.
+	 * @param method the MCP method name
+	 * @param params the outgoing params (a typed request/notification record, a map, or
+	 * {@code null})
+	 * @param ctx the current Reactor context
+	 * @return {@code params} unchanged, or a map with the merged {@code _meta}
+	 */
+	private Object injectMeta(String method, Object params, ContextView ctx) {
+		if (this.metaPropagator == McpMetaPropagator.NOOP) {
+			return params;
+		}
+		Map<String, String> injected = this.metaPropagator.inject(method, ctx);
+		if (injected == null || injected.isEmpty()) {
+			return params;
+		}
+		Map<String, Object> paramsMap = (params == null) ? new LinkedHashMap<>()
+				: this.transport.unmarshalFrom(params, MAP_TYPE_REF);
+		Object existingMeta = paramsMap.get(McpSchema.MetaKeys.META_FIELD);
+		@SuppressWarnings("unchecked")
+		Map<String, Object> currentMeta = (existingMeta instanceof Map) ? (Map<String, Object>) existingMeta : null;
+		paramsMap.put(McpSchema.MetaKeys.META_FIELD, McpMetaPropagator.mergeMeta(currentMeta, injected));
+		return paramsMap;
 	}
 
 	/**

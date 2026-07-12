@@ -5,6 +5,8 @@
 package io.modelcontextprotocol.spec;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -12,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.modelcontextprotocol.common.McpMetaPropagator;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
 import io.modelcontextprotocol.server.McpAsyncServerExchange;
@@ -25,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.MonoSink;
 import reactor.core.publisher.Sinks;
+import reactor.util.context.ContextView;
 
 /**
  * Represents a Model Context Protocol (MCP) session on the server side. It manages
@@ -33,6 +37,9 @@ import reactor.core.publisher.Sinks;
 public class McpServerSession implements McpLoggableSession {
 
 	private static final Logger logger = LoggerFactory.getLogger(McpServerSession.class);
+
+	private static final TypeRef<Map<String, Object>> MAP_TYPE_REF = new TypeRef<>() {
+	};
 
 	private final ConcurrentHashMap<Object, MonoSink<McpSchema.JSONRPCResponse>> pendingResponses = new ConcurrentHashMap<>();
 
@@ -71,6 +78,8 @@ public class McpServerSession implements McpLoggableSession {
 
 	private final JsonSchemaValidator jsonSchemaValidator;
 
+	private final McpMetaPropagator metaPropagator;
+
 	/**
 	 * Creates a new server session with the given parameters and the transport to use.
 	 * @param id session id
@@ -89,6 +98,33 @@ public class McpServerSession implements McpLoggableSession {
 			McpInitRequestHandler initHandler, Map<String, McpRequestHandler<?>> requestHandlers,
 			Map<String, McpNotificationHandler> notificationHandlers, Supplier<Mono<Void>> onClose,
 			JsonSchemaValidator jsonSchemaValidator) {
+		this(id, requestTimeout, transport, initHandler, requestHandlers, notificationHandlers, onClose,
+				jsonSchemaValidator, McpMetaPropagator.NOOP);
+	}
+
+	/**
+	 * Creates a new server session with the given parameters, transport and {@code _meta}
+	 * propagator.
+	 * @param id session id
+	 * @param requestTimeout duration to wait for request responses before timing out
+	 * @param transport the transport to use
+	 * @param initHandler called when a
+	 * {@link io.modelcontextprotocol.spec.McpSchema.InitializeRequest} is received by the
+	 * server
+	 * @param requestHandlers map of request handlers to use
+	 * @param notificationHandlers map of notification handlers to use
+	 * @param onClose supplier of a reactive callback invoked when the session is closed
+	 * @param jsonSchemaValidator optional validator threaded to exchanges for elicitation
+	 * schema validation
+	 * @param metaPropagator propagator invoked on the dispatch path to extract
+	 * cross-cutting context from the incoming {@code _meta} into the Reactor context (and
+	 * on the server-initiated send path to inject it); use {@link McpMetaPropagator#NOOP}
+	 * to disable
+	 */
+	public McpServerSession(String id, Duration requestTimeout, McpServerTransport transport,
+			McpInitRequestHandler initHandler, Map<String, McpRequestHandler<?>> requestHandlers,
+			Map<String, McpNotificationHandler> notificationHandlers, Supplier<Mono<Void>> onClose,
+			JsonSchemaValidator jsonSchemaValidator, McpMetaPropagator metaPropagator) {
 		this.id = id;
 		this.requestTimeout = requestTimeout;
 		this.transport = transport;
@@ -97,6 +133,7 @@ public class McpServerSession implements McpLoggableSession {
 		this.notificationHandlers = notificationHandlers;
 		this.onClose = onClose;
 		this.jsonSchemaValidator = jsonSchemaValidator;
+		this.metaPropagator = (metaPropagator != null) ? metaPropagator : McpMetaPropagator.NOOP;
 	}
 
 	/**
@@ -176,15 +213,16 @@ public class McpServerSession implements McpLoggableSession {
 	public <T> Mono<T> sendRequest(String method, Object requestParams, TypeRef<T> typeRef) {
 		String requestId = this.generateRequestId();
 
-		return Mono.<McpSchema.JSONRPCResponse>create(sink -> {
+		return Mono.deferContextual(ctx -> Mono.<McpSchema.JSONRPCResponse>create(sink -> {
 			this.pendingResponses.put(requestId, sink);
-			McpSchema.JSONRPCRequest jsonrpcRequest = new McpSchema.JSONRPCRequest(method, requestId, requestParams);
+			Object params = injectMeta(method, requestParams, ctx);
+			McpSchema.JSONRPCRequest jsonrpcRequest = new McpSchema.JSONRPCRequest(method, requestId, params);
 			this.transport.sendMessage(jsonrpcRequest).subscribe(v -> {
 			}, error -> {
 				this.pendingResponses.remove(requestId);
 				sink.error(error);
 			});
-		}).timeout(requestTimeout).handle((jsonRpcResponse, sink) -> {
+		})).timeout(requestTimeout).handle((jsonRpcResponse, sink) -> {
 			if (jsonRpcResponse.error() != null) {
 				sink.error(new McpError(jsonRpcResponse.error()));
 			}
@@ -241,7 +279,7 @@ public class McpServerSession implements McpLoggableSession {
 			}
 			else if (message instanceof McpSchema.JSONRPCRequest request) {
 				logger.debug("Received request: {}", request);
-				return handleIncomingRequest(request, transportContext).onErrorResume(error -> {
+				Mono<Void> handling = handleIncomingRequest(request, transportContext).onErrorResume(error -> {
 					McpSchema.JSONRPCResponse.JSONRPCError jsonRpcError = (error instanceof McpError mcpError
 							&& mcpError.getJsonRpcError() != null) ? mcpError.getJsonRpcError()
 									: new McpSchema.JSONRPCResponse.JSONRPCError(McpSchema.ErrorCodes.INTERNAL_ERROR,
@@ -250,14 +288,16 @@ public class McpServerSession implements McpLoggableSession {
 					// TODO: Should the error go to SSE or back as POST return?
 					return this.transport.sendMessage(errorResponse).then(Mono.empty());
 				}).flatMap(this.transport::sendMessage);
+				return withExtractedContext(request.method(), request.params(), handling);
 			}
 			else if (message instanceof McpSchema.JSONRPCNotification notification) {
 				// TODO handle errors for communication to without initialization
 				// happening first
 				logger.debug("Received notification: {}", notification);
 				// TODO: in case of error, should the POST request be signalled?
-				return handleIncomingNotification(notification, transportContext).doOnError(
+				Mono<Void> handling = handleIncomingNotification(notification, transportContext).doOnError(
 						error -> logger.warn("Error handling notification {}: {}", notification, error.getMessage()));
+				return withExtractedContext(notification.method(), notification.params(), handling);
 			}
 			else {
 				logger.warn("Received unknown message type: {}", message);
@@ -348,6 +388,60 @@ public class McpServerSession implements McpLoggableSession {
 	private McpAsyncServerExchange copyExchange(McpAsyncServerExchange exchange, McpTransportContext transportContext) {
 		return new McpAsyncServerExchange(exchange.sessionId(), this, exchange.getClientCapabilities(),
 				exchange.getClientInfo(), transportContext, this.jsonSchemaValidator);
+	}
+
+	/**
+	 * Wraps the handling of an inbound request/notification so the configured propagator
+	 * can enrich the Reactor context (e.g. resume a parent trace) before the handler
+	 * runs. The default {@link McpMetaPropagator#NOOP} path returns {@code source}
+	 * unchanged.
+	 */
+	private Mono<Void> withExtractedContext(String method, Object params, Mono<Void> source) {
+		if (this.metaPropagator == McpMetaPropagator.NOOP) {
+			return source;
+		}
+		return source.contextWrite(rctx -> this.metaPropagator.extract(method, metaFrom(params), rctx));
+	}
+
+	/**
+	 * Reads the {@code _meta} map from an inbound message's params. On the receiving side
+	 * the params have been deserialized into a generic {@link Map}, so {@code _meta} is a
+	 * nested map; typed records are also tolerated via {@link McpSchema.Meta}.
+	 */
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> metaFrom(Object params) {
+		if (params instanceof Map<?, ?> map) {
+			Object meta = ((Map<String, Object>) map).get(McpSchema.MetaKeys.META_FIELD);
+			if (meta instanceof Map) {
+				return (Map<String, Object>) meta;
+			}
+		}
+		else if (params instanceof McpSchema.Meta meta && meta.meta() != null) {
+			return meta.meta();
+		}
+		return Collections.emptyMap();
+	}
+
+	/**
+	 * Merges any propagator-injected entries into an outgoing server-initiated message's
+	 * {@code _meta}. Mirrors the client send path; the {@link McpMetaPropagator#NOOP}
+	 * default returns {@code params} unchanged without allocation.
+	 */
+	private Object injectMeta(String method, Object params, ContextView ctx) {
+		if (this.metaPropagator == McpMetaPropagator.NOOP) {
+			return params;
+		}
+		Map<String, String> injected = this.metaPropagator.inject(method, ctx);
+		if (injected == null || injected.isEmpty()) {
+			return params;
+		}
+		Map<String, Object> paramsMap = (params == null) ? new LinkedHashMap<>()
+				: this.transport.unmarshalFrom(params, MAP_TYPE_REF);
+		Object existingMeta = paramsMap.get(McpSchema.MetaKeys.META_FIELD);
+		@SuppressWarnings("unchecked")
+		Map<String, Object> currentMeta = (existingMeta instanceof Map) ? (Map<String, Object>) existingMeta : null;
+		paramsMap.put(McpSchema.MetaKeys.META_FIELD, McpMetaPropagator.mergeMeta(currentMeta, injected));
+		return paramsMap;
 	}
 
 	record MethodNotFoundError(String method, String message, Object data) {

@@ -4,6 +4,7 @@
 
 package io.modelcontextprotocol.spec;
 
+import io.modelcontextprotocol.common.McpMetaPropagator;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
 import io.modelcontextprotocol.server.McpNotificationHandler;
 import io.modelcontextprotocol.server.McpRequestHandler;
@@ -34,6 +35,8 @@ public class DefaultMcpStreamableServerSessionFactory implements McpStreamableSe
 
 	private final JsonSchemaValidator jsonSchemaValidator;
 
+	private final McpMetaPropagator metaPropagator;
+
 	/**
 	 * Constructs an instance.
 	 * @param requestTimeout timeout for requests
@@ -49,12 +52,35 @@ public class DefaultMcpStreamableServerSessionFactory implements McpStreamableSe
 			McpStreamableServerSession.InitRequestHandler initRequestHandler,
 			Map<String, McpRequestHandler<?>> requestHandlers, Map<String, McpNotificationHandler> notificationHandlers,
 			Function<String, Mono<Void>> onClose, JsonSchemaValidator jsonSchemaValidator) {
+		this(requestTimeout, initRequestHandler, requestHandlers, notificationHandlers, onClose, jsonSchemaValidator,
+				McpMetaPropagator.NOOP);
+	}
+
+	/**
+	 * Constructs an instance with a {@code _meta} propagator.
+	 * @param requestTimeout timeout for requests
+	 * @param initRequestHandler initialization request handler
+	 * @param requestHandlers map of MCP request handlers keyed by method name
+	 * @param notificationHandlers map of MCP notification handlers keyed by method name
+	 * @param onClose reactive callback invoked with the session ID when a session is
+	 * closed
+	 * @param jsonSchemaValidator optional validator threaded to sessions user-provided
+	 * schema validation
+	 * @param metaPropagator propagator threaded to each created session for {@code _meta}
+	 * extract on the dispatch path; use {@link McpMetaPropagator#NOOP} to disable
+	 */
+	public DefaultMcpStreamableServerSessionFactory(Duration requestTimeout,
+			McpStreamableServerSession.InitRequestHandler initRequestHandler,
+			Map<String, McpRequestHandler<?>> requestHandlers, Map<String, McpNotificationHandler> notificationHandlers,
+			Function<String, Mono<Void>> onClose, JsonSchemaValidator jsonSchemaValidator,
+			McpMetaPropagator metaPropagator) {
 		this.requestTimeout = requestTimeout;
 		this.initRequestHandler = initRequestHandler;
 		this.requestHandlers = requestHandlers;
 		this.notificationHandlers = notificationHandlers;
 		this.onClose = onClose;
 		this.jsonSchemaValidator = jsonSchemaValidator;
+		this.metaPropagator = (metaPropagator != null) ? metaPropagator : McpMetaPropagator.NOOP;
 	}
 
 	/**
@@ -98,7 +124,7 @@ public class DefaultMcpStreamableServerSessionFactory implements McpStreamableSe
 		return new McpStreamableServerSession.McpStreamableServerSessionInit(
 				new McpStreamableServerSession(sessionId, initializeRequest.capabilities(),
 						initializeRequest.clientInfo(), requestTimeout, requestHandlers, notificationHandlers,
-						() -> this.onClose.apply(sessionId), this.jsonSchemaValidator),
+						() -> this.onClose.apply(sessionId), this.jsonSchemaValidator, this.metaPropagator),
 				this.initRequestHandler.handle(initializeRequest));
 	}
 
