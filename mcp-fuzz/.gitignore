@@ -1,0 +1,15 @@
+# Jazzer / libFuzzer runtime artifacts (only produced during actual fuzzing, JAZZER_FUZZ=1).
+# The checked-in SEED corpora live under src/test/resources/**/*Inputs and MUST be committed;
+# everything below is generated and must not be.
+
+# Generated / growing corpus written back by libFuzzer during a fuzz run.
+.cifuzz-corpus/
+
+# Crash, timeout, out-of-memory and slow-unit reproducers dropped in the working dir by Jazzer.
+crash-*
+timeout-*
+oom-*
+slow-unit-*
+
+# libFuzzer merge/coverage scratch.
+*.profraw
