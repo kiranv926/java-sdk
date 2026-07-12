@@ -23,6 +23,7 @@ import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpStatelessServerTransport;
 import io.modelcontextprotocol.util.Assert;
+import jakarta.servlet.AsyncContext;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
 import jakarta.servlet.http.HttpServlet;
@@ -164,43 +165,68 @@ public class HttpServletStatelessServerTransport extends HttpServlet implements 
 			McpSchema.JSONRPCMessage message = McpSchema.deserializeJsonRpcMessage(jsonMapper, body.toString());
 
 			if (message instanceof McpSchema.JSONRPCRequest jsonrpcRequest) {
-				try {
-					McpSchema.JSONRPCResponse jsonrpcResponse = this.mcpHandler
-						.handleRequest(transportContext, jsonrpcRequest)
-						.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-						.block();
+				// Release the Tomcat request thread immediately and complete the response
+				// asynchronously once the reactive pipeline terminates.
+				AsyncContext asyncContext = request.startAsync();
+				asyncContext.setTimeout(0);
+				this.mcpHandler.handleRequest(transportContext, jsonrpcRequest)
+					.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+					.subscribe(jsonrpcResponse -> {
+						try {
+							response.setContentType(APPLICATION_JSON);
+							response.setCharacterEncoding(UTF_8);
+							response.setStatus(HttpServletResponse.SC_OK);
 
-					response.setContentType(APPLICATION_JSON);
-					response.setCharacterEncoding(UTF_8);
-					response.setStatus(HttpServletResponse.SC_OK);
-
-					String jsonResponseText = jsonMapper.writeValueAsString(jsonrpcResponse);
-					PrintWriter writer = response.getWriter();
-					writer.write(jsonResponseText);
-					writer.flush();
-				}
-				catch (Exception e) {
-					logger.error("Failed to handle request: {}", e.getMessage());
-					this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
-							McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
-								.message("Failed to handle request: " + e.getMessage())
-								.build());
-				}
+							String jsonResponseText = jsonMapper.writeValueAsString(jsonrpcResponse);
+							PrintWriter writer = response.getWriter();
+							writer.write(jsonResponseText);
+							writer.flush();
+						}
+						catch (Exception e) {
+							logger.error("Failed to write response: {}", e.getMessage());
+						}
+						finally {
+							completeQuietly(asyncContext);
+						}
+					}, error -> {
+						logger.error("Failed to handle request: {}", error.getMessage());
+						try {
+							this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+									McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
+										.message("Failed to handle request: " + error.getMessage())
+										.build());
+						}
+						catch (IOException ex) {
+							logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
+						}
+						finally {
+							completeQuietly(asyncContext);
+						}
+					});
 			}
 			else if (message instanceof McpSchema.JSONRPCNotification jsonrpcNotification) {
-				try {
-					this.mcpHandler.handleNotification(transportContext, jsonrpcNotification)
-						.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-						.block();
-					response.setStatus(HttpServletResponse.SC_ACCEPTED);
-				}
-				catch (Exception e) {
-					logger.error("Failed to handle notification: {}", e.getMessage());
-					this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
-							McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
-								.message("Failed to handle notification: " + e.getMessage())
-								.build());
-				}
+				AsyncContext asyncContext = request.startAsync();
+				asyncContext.setTimeout(0);
+				this.mcpHandler.handleNotification(transportContext, jsonrpcNotification)
+					.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+					.subscribe(null, error -> {
+						logger.error("Failed to handle notification: {}", error.getMessage());
+						try {
+							this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+									McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
+										.message("Failed to handle notification: " + error.getMessage())
+										.build());
+						}
+						catch (IOException ex) {
+							logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
+						}
+						finally {
+							completeQuietly(asyncContext);
+						}
+					}, () -> {
+						response.setStatus(HttpServletResponse.SC_ACCEPTED);
+						completeQuietly(asyncContext);
+					});
 			}
 			else {
 				this.responseError(response, HttpServletResponse.SC_BAD_REQUEST,
@@ -220,6 +246,21 @@ public class HttpServletStatelessServerTransport extends HttpServlet implements 
 					McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
 						.message("Unexpected error: " + e.getMessage())
 						.build());
+		}
+	}
+
+	/**
+	 * Completes the given {@link AsyncContext}, swallowing any exception that may occur
+	 * if it has already been completed (e.g. by the reactive pipeline). This guards
+	 * against double-completion.
+	 * @param asyncContext the async context to complete
+	 */
+	private static void completeQuietly(AsyncContext asyncContext) {
+		try {
+			asyncContext.complete();
+		}
+		catch (Exception e) {
+			logger.debug("AsyncContext already completed or in an invalid state: {}", e.getMessage());
 		}
 	}
 

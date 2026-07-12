@@ -318,26 +318,16 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 			if (request.getHeader(HttpHeaders.LAST_EVENT_ID) != null) {
 				String lastId = request.getHeader(HttpHeaders.LAST_EVENT_ID);
 
-				try {
-					session.replay(lastId)
-						.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-						.toIterable()
-						.forEach(message -> {
-							try {
-								sessionTransport.sendMessage(message)
-									.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-									.block();
-							}
-							catch (Exception e) {
-								logger.error("Failed to replay message: {}", e.getMessage());
-								asyncContext.complete();
-							}
-						});
-				}
-				catch (Exception e) {
-					logger.error("Failed to replay messages: {}", e.getMessage());
-					asyncContext.complete();
-				}
+				// Replay missed messages without blocking the Tomcat request thread.
+				// concatMap preserves the original sequential ordering of the replay.
+				session.replay(lastId)
+					.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+					.concatMap(message -> sessionTransport.sendMessage(message)
+						.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext)))
+					.subscribe(null, error -> {
+						logger.error("Failed to replay messages: {}", error.getMessage());
+						completeQuietly(asyncContext);
+					});
 			}
 			else {
 				// Establish new listening stream
@@ -446,30 +436,46 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 					.startSession(initializeRequest);
 				this.sessions.put(init.session().getId(), init.session());
 
-				try {
-					McpSchema.InitializeResult initResult = init.initResult().block();
+				// Release the Tomcat request thread and complete the response
+				// asynchronously once initialization finishes.
+				AsyncContext asyncContext = request.startAsync();
+				asyncContext.setTimeout(0);
+				init.initResult().subscribe(initResult -> {
+					try {
+						response.setContentType(APPLICATION_JSON);
+						response.setCharacterEncoding(UTF_8);
+						response.setHeader(HttpHeaders.MCP_SESSION_ID, init.session().getId());
+						response.setStatus(HttpServletResponse.SC_OK);
 
-					response.setContentType(APPLICATION_JSON);
-					response.setCharacterEncoding(UTF_8);
-					response.setHeader(HttpHeaders.MCP_SESSION_ID, init.session().getId());
-					response.setStatus(HttpServletResponse.SC_OK);
+						String jsonResponse = jsonMapper
+							.writeValueAsString(McpSchema.JSONRPCResponse.result(jsonrpcRequest.id(), initResult));
 
-					String jsonResponse = jsonMapper
-						.writeValueAsString(McpSchema.JSONRPCResponse.result(jsonrpcRequest.id(), initResult));
-
-					PrintWriter writer = response.getWriter();
-					writer.write(jsonResponse);
-					writer.flush();
-					return;
-				}
-				catch (Exception e) {
-					logger.error("Failed to initialize session: {}", e.getMessage());
-					this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
-							McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
-								.message("Failed to initialize session: " + e.getMessage())
-								.build());
-					return;
-				}
+						PrintWriter writer = response.getWriter();
+						writer.write(jsonResponse);
+						writer.flush();
+					}
+					catch (Exception e) {
+						logger.error("Failed to write initialize response: {}", e.getMessage());
+					}
+					finally {
+						completeQuietly(asyncContext);
+					}
+				}, error -> {
+					logger.error("Failed to initialize session: {}", error.getMessage());
+					try {
+						this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+								McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
+									.message("Failed to initialize session: " + error.getMessage())
+									.build());
+					}
+					catch (IOException ex) {
+						logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
+					}
+					finally {
+						completeQuietly(asyncContext);
+					}
+				});
+				return;
 			}
 
 			String sessionId = request.getHeader(HttpHeaders.MCP_SESSION_ID);
@@ -496,16 +502,20 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 			}
 
 			if (message instanceof McpSchema.JSONRPCResponse jsonrpcResponse) {
+				AsyncContext asyncContext = request.startAsync();
+				asyncContext.setTimeout(0);
 				session.accept(jsonrpcResponse)
 					.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-					.block();
-				response.setStatus(HttpServletResponse.SC_ACCEPTED);
+					.subscribe(null, error -> handleAcceptError(response, asyncContext, error),
+							() -> completeAccepted(response, asyncContext));
 			}
 			else if (message instanceof McpSchema.JSONRPCNotification jsonrpcNotification) {
+				AsyncContext asyncContext = request.startAsync();
+				asyncContext.setTimeout(0);
 				session.accept(jsonrpcNotification)
 					.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-					.block();
-				response.setStatus(HttpServletResponse.SC_ACCEPTED);
+					.subscribe(null, error -> handleAcceptError(response, asyncContext, error),
+							() -> completeAccepted(response, asyncContext));
 			}
 			else if (message instanceof McpSchema.JSONRPCRequest jsonrpcRequest) {
 				// For streaming responses, we need to return SSE
@@ -520,15 +530,15 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 				HttpServletStreamableMcpSessionTransport sessionTransport = new HttpServletStreamableMcpSessionTransport(
 						sessionId, asyncContext, response.getWriter());
 
-				try {
-					session.responseStream(jsonrpcRequest, sessionTransport)
-						.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
-						.block();
-				}
-				catch (Exception e) {
-					logger.error("Failed to handle request stream: {}", e.getMessage());
-					asyncContext.complete();
-				}
+				// Subscribe without blocking the Tomcat request thread. The reactive
+				// pipeline completes the AsyncContext through the session transport once
+				// the streamed response is fully delivered.
+				session.responseStream(jsonrpcRequest, sessionTransport)
+					.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+					.subscribe(null, error -> {
+						logger.error("Failed to handle request stream: {}", error.getMessage());
+						completeQuietly(asyncContext);
+					});
 			}
 			else {
 				this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
@@ -611,21 +621,75 @@ public class HttpServletStreamableServerTransportProvider extends HttpServlet
 			return;
 		}
 
+		AsyncContext asyncContext = request.startAsync();
+		asyncContext.setTimeout(0);
+		session.delete()
+			.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+			.subscribe(null, error -> {
+				logger.error("Failed to delete session {}: {}", sessionId, error.getMessage());
+				try {
+					this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+							McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR).message(error.getMessage()).build());
+				}
+				catch (IOException ex) {
+					logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
+				}
+				finally {
+					completeQuietly(asyncContext);
+				}
+			}, () -> {
+				this.sessions.remove(sessionId);
+				response.setStatus(HttpServletResponse.SC_OK);
+				completeQuietly(asyncContext);
+			});
+	}
+
+	/**
+	 * Completes the given {@link AsyncContext}, swallowing any exception that may occur
+	 * if it has already been completed (e.g. by the reactive pipeline via the session
+	 * transport). This guards against double-completion.
+	 * @param asyncContext the async context to complete
+	 */
+	private static void completeQuietly(AsyncContext asyncContext) {
 		try {
-			session.delete().contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext)).block();
-			this.sessions.remove(sessionId);
-			response.setStatus(HttpServletResponse.SC_OK);
+			asyncContext.complete();
 		}
 		catch (Exception e) {
-			logger.error("Failed to delete session {}: {}", sessionId, e.getMessage());
-			try {
-				this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
-						McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR).message(e.getMessage()).build());
-			}
-			catch (IOException ex) {
-				logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
-				response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Error deleting session");
-			}
+			logger.debug("AsyncContext already completed or in an invalid state: {}", e.getMessage());
+		}
+	}
+
+	/**
+	 * Sets the {@code 202 Accepted} status and completes the async response. Used as the
+	 * terminal callback for accepted responses and notifications.
+	 * @param response the HTTP servlet response
+	 * @param asyncContext the async context to complete
+	 */
+	private static void completeAccepted(HttpServletResponse response, AsyncContext asyncContext) {
+		response.setStatus(HttpServletResponse.SC_ACCEPTED);
+		completeQuietly(asyncContext);
+	}
+
+	/**
+	 * Writes an internal-error response and completes the async response. Used as the
+	 * error callback for accepted responses and notifications.
+	 * @param response the HTTP servlet response
+	 * @param asyncContext the async context to complete
+	 * @param error the error that occurred
+	 */
+	private void handleAcceptError(HttpServletResponse response, AsyncContext asyncContext, Throwable error) {
+		logger.error("Error handling message: {}", error.getMessage());
+		try {
+			this.responseError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+					McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
+						.message("Error processing message: " + error.getMessage())
+						.build());
+		}
+		catch (IOException ex) {
+			logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
+		}
+		finally {
+			completeQuietly(asyncContext);
 		}
 	}
 

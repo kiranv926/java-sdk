@@ -7,6 +7,8 @@ package io.modelcontextprotocol.server;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -761,6 +763,11 @@ class HttpServletStatelessIntegrationTests {
 
 		mcpStatelessServerTransport.service(request, response);
 
+		// The transport now processes the request without blocking the servlet thread, so
+		// the response body is written asynchronously once the reactive pipeline
+		// completes. Wait for the async response to be flushed before asserting.
+		await().atMost(Duration.ofSeconds(5)).until(() -> response.getContentAsByteArray().length > 0);
+
 		McpSchema.JSONRPCResponse jsonrpcResponse = JSON_MAPPER.readValue(response.getContentAsByteArray(),
 				McpSchema.JSONRPCResponse.class);
 
@@ -768,6 +775,81 @@ class HttpServletStatelessIntegrationTests {
 		assertThat(jsonrpcResponse.error()).isNotNull();
 		assertThat(jsonrpcResponse.error().code()).isEqualTo(ErrorCodes.INTERNAL_ERROR);
 		assertThat(jsonrpcResponse.error().message()).isEqualTo("testing");
+
+		mcpServer.close();
+	}
+
+	@Test
+	void testRequestThreadReleasedBeforeToolCompletes() throws Exception {
+		var mcpServer = McpServer.sync(mcpStatelessServerTransport)
+			.serverInfo("test-server", "1.0.0")
+			.capabilities(ServerCapabilities.builder().tools(true).build())
+			.build();
+
+		CountDownLatch toolStarted = new CountDownLatch(1);
+		CountDownLatch releaseTool = new CountDownLatch(1);
+		AtomicReference<String> toolThreadName = new AtomicReference<>();
+
+		Tool slowTool = Tool.builder("slow").description("slow").build();
+		McpStatelessServerFeatures.SyncToolSpecification toolSpec = new McpStatelessServerFeatures.SyncToolSpecification(
+				slowTool, (transportContext, request) -> {
+					toolThreadName.set(Thread.currentThread().getName());
+					toolStarted.countDown();
+					try {
+						releaseTool.await(5, TimeUnit.SECONDS);
+					}
+					catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+					return CallToolResult.builder()
+						.content(List.of(McpSchema.TextContent.builder("done").build()))
+						.isError(false)
+						.build();
+				});
+
+		mcpServer.addTool(toolSpec);
+
+		McpSchema.CallToolRequest callToolRequest = McpSchema.CallToolRequest.builder("slow")
+			.arguments(Map.of())
+			.build();
+		McpSchema.JSONRPCRequest jsonrpcRequest = new McpSchema.JSONRPCRequest(McpSchema.METHOD_TOOLS_CALL, "slow-id",
+				callToolRequest);
+
+		MockHttpServletRequest request = new MockHttpServletRequest("POST", CUSTOM_MESSAGE_ENDPOINT);
+		MockHttpServletResponse response = new MockHttpServletResponse();
+
+		byte[] content = JSON_MAPPER.writeValueAsBytes(jsonrpcRequest);
+		request.setContent(content);
+		request.addHeader("Content-Type", APPLICATION_JSON);
+		request.addHeader("Content-Length", Integer.toString(content.length));
+		request.addHeader("Accept", APPLICATION_JSON + ", " + TEXT_EVENT_STREAM);
+		request.addHeader("Cache-Control", "no-cache");
+		request.addHeader(HttpHeaders.PROTOCOL_VERSION, ProtocolVersions.MCP_2025_03_26);
+
+		String servletThreadName = Thread.currentThread().getName();
+
+		// service() dispatches the tool call and returns immediately, without blocking
+		// the
+		// servlet (Tomcat) request thread while the tool executes.
+		mcpStatelessServerTransport.service(request, response);
+
+		// The tool has begun executing on a worker thread while the servlet call has
+		// already returned; the response has not been written yet.
+		assertThat(toolStarted.await(5, TimeUnit.SECONDS)).isTrue();
+		assertThat(response.getContentAsByteArray()).isEmpty();
+
+		// The tool runs off the servlet request thread (thread-pool efficiency).
+		assertThat(toolThreadName.get()).isNotEqualTo(servletThreadName);
+
+		// Once the tool completes, the async response is flushed and the result
+		// delivered.
+		releaseTool.countDown();
+		await().atMost(Duration.ofSeconds(5)).until(() -> response.getContentAsByteArray().length > 0);
+
+		McpSchema.JSONRPCResponse jsonrpcResponse = JSON_MAPPER.readValue(response.getContentAsByteArray(),
+				McpSchema.JSONRPCResponse.class);
+		assertThat(jsonrpcResponse).isNotNull();
+		assertThat(jsonrpcResponse.result()).isNotNull();
 
 		mcpServer.close();
 	}

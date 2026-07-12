@@ -402,11 +402,38 @@ public class HttpServletSseServerTransportProvider extends HttpServlet implement
 			final McpTransportContext transportContext = this.contextExtractor.extract(request);
 			McpSchema.JSONRPCMessage message = McpSchema.deserializeJsonRpcMessage(jsonMapper, body.toString());
 
-			// Process the message through the session's handle method
-			// Block for Servlet compatibility
-			session.handle(message).contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext)).block();
-
-			response.setStatus(HttpServletResponse.SC_OK);
+			// Process the message through the session's handle method asynchronously.
+			// The Tomcat request thread is released immediately; the response is
+			// completed
+			// once the reactive pipeline terminates.
+			AsyncContext asyncContext = request.startAsync();
+			asyncContext.setTimeout(0);
+			session.handle(message)
+				.contextWrite(ctx -> ctx.put(McpTransportContext.KEY, transportContext))
+				.subscribe(null, error -> {
+					logger.error("Error processing message: {}", error.getMessage());
+					try {
+						McpError mcpError = McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR)
+							.message(error.getMessage())
+							.build();
+						response.setContentType(APPLICATION_JSON);
+						response.setCharacterEncoding(UTF_8);
+						response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+						String jsonError = jsonMapper.writeValueAsString(mcpError);
+						PrintWriter writer = response.getWriter();
+						writer.write(jsonError);
+						writer.flush();
+					}
+					catch (Exception ex) {
+						logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
+					}
+					finally {
+						completeQuietly(asyncContext);
+					}
+				}, () -> {
+					response.setStatus(HttpServletResponse.SC_OK);
+					completeQuietly(asyncContext);
+				});
 		}
 		catch (Exception e) {
 			logger.error("Error processing message: {}", e.getMessage());
@@ -426,6 +453,20 @@ public class HttpServletSseServerTransportProvider extends HttpServlet implement
 				logger.error(FAILED_TO_SEND_ERROR_RESPONSE, ex.getMessage());
 				response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Error processing message");
 			}
+		}
+	}
+
+	/**
+	 * Completes the given {@link AsyncContext}, swallowing any exception that may occur
+	 * if it has already been completed. This guards against double-completion.
+	 * @param asyncContext the async context to complete
+	 */
+	private static void completeQuietly(AsyncContext asyncContext) {
+		try {
+			asyncContext.complete();
+		}
+		catch (Exception e) {
+			logger.debug("AsyncContext already completed or in an invalid state: {}", e.getMessage());
 		}
 	}
 
