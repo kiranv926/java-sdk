@@ -1,0 +1,20 @@
+# Prometheus scrape + alerting config for the MCP observability bundle.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts/mcp-alerts.yml
+
+scrape_configs:
+  # Scrape the L1 metrics off the OTel Collector's Prometheus exporter.
+  - job_name: "otel-collector"
+    static_configs:
+      - targets: ["otel-collector:9464"]
+
+  # Alternative: scrape a server that exposes a native Micrometer Prometheus endpoint
+  # (for example Spring Boot Actuator at /actuator/prometheus) directly.
+  - job_name: "mcp-server-direct"
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["mcp-server:8080"]

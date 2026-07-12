@@ -1,0 +1,92 @@
+# Portable MCP alerting-as-code (Prometheus rule format).
+#
+# Every expression is keyed ONLY to the L1 / quality metric names of the MCP
+# observability standard, so these rules fire unmodified against ANY conforming MCP
+# deployment (Java, Python, TS) - not just the reference server in this bundle.
+#
+# Metric name mapping (Micrometer -> Prometheus): dots become underscores, counters gain
+# `_total`, the duration timer becomes `_seconds` with `_bucket`/`_count`/`_sum`.
+groups:
+  - name: mcp-golden-signals
+    rules:
+      # RED: operation error ratio (JSON-RPC / transport level) over 5m.
+      - alert: MCPOperationErrorRateHigh
+        expr: |
+          sum(rate(mcp_server_operation_duration_seconds_count{error_type!="none"}[5m]))
+            /
+          clamp_min(sum(rate(mcp_server_operation_duration_seconds_count[5m])), 1e-9)
+            > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MCP operation error rate > 5% (5m)"
+          description: "More than 5% of MCP operations are failing at the protocol/transport layer."
+
+      # RED: p99 operation latency.
+      - alert: MCPOperationLatencyP99High
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(mcp_server_operation_duration_seconds_bucket[5m])) by (le, mcp_method_name)
+          ) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MCP p99 operation latency > 2s ({{ $labels.mcp_method_name }})"
+          description: "The 99th percentile latency for {{ $labels.mcp_method_name }} exceeds 2 seconds."
+
+      # Saturation: sustained in-flight concurrency.
+      - alert: MCPActiveOperationsHigh
+        expr: sum(mcp_server_active_operations) > 200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MCP in-flight operations high"
+          description: "More than 200 MCP operations are in flight; the fleet may be saturated."
+
+  - name: mcp-tool-quality
+    rules:
+      # MARQUEE: application-level isError hiding behind successful (HTTP 200) responses.
+      # Invisible to any monitor that only watches HTTP/JSON-RPC status codes.
+      - alert: MCPToolIsErrorRateHigh
+        expr: |
+          sum(rate(mcp_tool_result_is_error_total{result="error"}[5m])) by (gen_ai_tool_name)
+            /
+          clamp_min(sum(rate(mcp_tool_result_is_error_total[5m])) by (gen_ai_tool_name), 1e-9)
+            > 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tool {{ $labels.gen_ai_tool_name }} isError rate > 10% (behind 200 OK)"
+          description: "Over 10% of successful calls to {{ $labels.gen_ai_tool_name }} returned isError:true."
+
+      # Agents calling tools with arguments that violate the declared inputSchema.
+      - alert: MCPToolArgumentNonConformanceHigh
+        expr: |
+          sum(rate(mcp_tool_arguments_schema_conformant_total{result="nonconformant"}[5m])) by (gen_ai_tool_name)
+            /
+          clamp_min(sum(rate(mcp_tool_arguments_schema_conformant_total[5m])) by (gen_ai_tool_name), 1e-9)
+            > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tool {{ $labels.gen_ai_tool_name }} argument non-conformance > 5%"
+          description: "Agents are calling {{ $labels.gen_ai_tool_name }} with arguments that fail its inputSchema."
+
+      # Agents calling tools that do not exist in the registry (bad tool selection / drift).
+      - alert: MCPToolInvalidSelectionHigh
+        expr: |
+          sum(rate(mcp_tool_selection_valid_total{result="invalid"}[5m]))
+            /
+          clamp_min(sum(rate(mcp_tool_selection_valid_total[5m])), 1e-9)
+            > 0.02
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MCP invalid tool-selection rate > 2%"
+          description: "Agents are frequently calling tool names that are not registered on the server."

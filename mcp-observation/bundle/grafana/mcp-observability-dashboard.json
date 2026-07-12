@@ -1,0 +1,204 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "description": "Prometheus data source scraping the MCP observability metrics",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "tags": ["mcp", "observability", "gen_ai"],
+  "title": "MCP Observability (golden signals + tool quality)",
+  "uid": "mcp-observability-standard",
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "name": "datasource",
+        "label": "Data source",
+        "type": "datasource",
+        "query": "prometheus",
+        "hide": 0
+      },
+      {
+        "name": "tool",
+        "label": "Tool",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": "label_values(mcp_server_tool_calls_total, gen_ai_tool_name)",
+        "includeAll": true,
+        "multi": true,
+        "refresh": 2
+      }
+    ]
+  },
+  "time": { "from": "now-6h", "to": "now" },
+  "refresh": "30s",
+  "panels": [
+    {
+      "type": "row",
+      "title": "F1 - Golden signals (RED + saturation)",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tool call rate (by tool)",
+      "description": "rate(mcp_server_tool_calls_total)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 1 },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        {
+          "expr": "sum(rate(mcp_server_tool_calls_total{gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name)",
+          "legendFormat": "{{gen_ai_tool_name}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Operation p99 latency (by method)",
+      "description": "histogram_quantile(0.99, mcp_server_operation_duration_seconds_bucket)",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 1 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(mcp_server_operation_duration_seconds_bucket[5m])) by (le, mcp_method_name))",
+          "legendFormat": "{{mcp_method_name}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "In-flight operations (active_operations)",
+      "description": "mcp_server_active_operations up-down gauge",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "expr": "sum(mcp_server_active_operations) by (network_transport)",
+          "legendFormat": "{{network_transport}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "F2 - Deterministic tool-interaction quality signals",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 }
+    },
+    {
+      "type": "stat",
+      "title": "isError-behind-200 rate (marquee)",
+      "description": "Successful transport calls whose CallToolResult.isError==true - invisible to HTTP-status monitoring.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 6, "x": 0, "y": 10 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "green", "value": null },
+            { "color": "orange", "value": 0.05 },
+            { "color": "red", "value": 0.1 }
+          ] }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(mcp_tool_result_is_error_total{result=\"error\"}[5m])) / clamp_min(sum(rate(mcp_tool_result_is_error_total[5m])), 1e-9)",
+          "legendFormat": "isError rate"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Invalid tool-selection rate",
+      "description": "Calls naming a tool absent from the registry.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 6, "x": 6, "y": 10 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "green", "value": null },
+            { "color": "orange", "value": 0.01 },
+            { "color": "red", "value": 0.02 }
+          ] }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(mcp_tool_selection_valid_total{result=\"invalid\"}[5m])) / clamp_min(sum(rate(mcp_tool_selection_valid_total[5m])), 1e-9)",
+          "legendFormat": "invalid selection"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Argument non-conformance rate",
+      "description": "Arguments that fail the tool's declared inputSchema.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 10 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "green", "value": null },
+            { "color": "orange", "value": 0.02 },
+            { "color": "red", "value": 0.05 }
+          ] }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(mcp_tool_arguments_schema_conformant_total{result=\"nonconformant\"}[5m])) / clamp_min(sum(rate(mcp_tool_arguments_schema_conformant_total[5m])), 1e-9)",
+          "legendFormat": "non-conformant args"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Empty-result rate",
+      "description": "Non-error results with neither content nor structured content.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 10 },
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit" }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(mcp_tool_result_empty_total{result=\"empty\"}[5m])) / clamp_min(sum(rate(mcp_tool_result_empty_total[5m])), 1e-9)",
+          "legendFormat": "empty results"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Tool quality failure rates (by tool)",
+      "description": "Per-tool fail ratios for every Class-A quality signal.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 18 },
+      "fieldConfig": { "defaults": { "unit": "percentunit" } },
+      "targets": [
+        {
+          "expr": "sum(rate(mcp_tool_result_is_error_total{result=\"error\",gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name) / clamp_min(sum(rate(mcp_tool_result_is_error_total{gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name), 1e-9)",
+          "legendFormat": "isError - {{gen_ai_tool_name}}"
+        },
+        {
+          "expr": "sum(rate(mcp_tool_arguments_schema_conformant_total{result=\"nonconformant\",gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name) / clamp_min(sum(rate(mcp_tool_arguments_schema_conformant_total{gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name), 1e-9)",
+          "legendFormat": "arg non-conformance - {{gen_ai_tool_name}}"
+        },
+        {
+          "expr": "sum(rate(mcp_tool_output_schema_conformant_total{result=\"nonconformant\",gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name) / clamp_min(sum(rate(mcp_tool_output_schema_conformant_total{gen_ai_tool_name=~\"$tool\"}[5m])) by (gen_ai_tool_name), 1e-9)",
+          "legendFormat": "output non-conformance - {{gen_ai_tool_name}}"
+        }
+      ]
+    }
+  ]
+}

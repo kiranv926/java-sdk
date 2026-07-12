@@ -1,0 +1,51 @@
+# OpenTelemetry Collector pipeline for the MCP observability standard.
+#
+# Receives OTLP from the reference Java MCP server (mcp-observation + a
+# micrometer-registry-otlp / micrometer-tracing-bridge-otel), exposes the L1 metrics to
+# Prometheus, and forwards spans to a tracing backend. A redaction processor strips the
+# opt-in sensitive attributes (arguments/results) so they never reach a metrics/traces
+# backend - the compliance posture that lets regulated shops turn observability on at all.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+  # Never export opt-in sensitive tool arguments/results as span attributes.
+  attributes/redact:
+    actions:
+      - key: gen_ai.tool.call.arguments
+        action: delete
+      - key: gen_ai.tool.call.result
+        action: delete
+      - key: gen_ai.prompt.variable
+        action: delete
+
+exporters:
+  # Prometheus scrape endpoint carrying the L1 metric names verbatim.
+  prometheus:
+    endpoint: 0.0.0.0:9464
+    resource_to_telemetry_conversion:
+      enabled: true
+  # Point this at your tracing backend (Tempo/Jaeger/Phoenix/OTLP-native vendor).
+  otlp/traces:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  debug:
+    verbosity: normal
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus]
+    traces:
+      receivers: [otlp]
+      processors: [attributes/redact, batch]
+      exporters: [otlp/traces, debug]

@@ -1,0 +1,14 @@
+apiVersion: 1
+providers:
+  - name: "mcp-observability"
+    orgId: 1
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      # The dashboard JSON is mounted here by docker-compose. It carries an __inputs
+      # placeholder (DS_PROMETHEUS); provisioning binds it to the "prometheus" datasource
+      # uid defined in datasources/datasource.yml.
+      path: /etc/grafana/provisioning/dashboards/json
+      foldersFromFilesStructure: false

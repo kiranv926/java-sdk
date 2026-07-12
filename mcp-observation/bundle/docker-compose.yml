@@ -1,0 +1,55 @@
+# One-command MCP fleet-observability demo:
+#
+#   sample MCP server (mcp-observation) --OTLP--> OTel Collector --scrape--> Prometheus --> Grafana
+#
+# Every dashboard panel and alert rule is keyed ONLY to the L1 / quality metric names, so
+# swapping `mcp-server` for a Python or TS server that emits the same standard needs zero
+# dashboard changes. This compose file is illustrative (the `mcp-server` image is built
+# from your app); it need not be run to be coherent.
+services:
+  mcp-server:
+    # Build your MCP server with the mcp-observation dependency and a
+    # MicrometerMcpObservationHandler wired to an OTLP registry. See the bundle README.
+    build: ./sample-server
+    environment:
+      # Point the app's OTLP exporter at the collector.
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
+      MANAGEMENT_OTLP_METRICS_EXPORT_URL: "http://otel-collector:4318/v1/metrics"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - otel-collector
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "9464:9464"   # Prometheus exporter
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts:/etc/prometheus/alerts:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/mcp-observability-dashboard.json:/etc/grafana/provisioning/dashboards/json/mcp-observability-dashboard.json:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
