@@ -1323,6 +1323,45 @@ public class McpSchemaTests {
 	}
 
 	@Test
+	void testReservedMetaKeyValues() {
+		// SEP-414: reserved, unprefixed trace context keys in _meta.
+		assertThat(McpSchema.MetaKeys.TRACEPARENT).isEqualTo("traceparent");
+		assertThat(McpSchema.MetaKeys.TRACESTATE).isEqualTo("tracestate");
+		assertThat(McpSchema.MetaKeys.BAGGAGE).isEqualTo("baggage");
+		assertThat(McpSchema.MetaKeys.PROGRESS_TOKEN).isEqualTo("progressToken");
+	}
+
+	@Test
+	void testTraceContextMetaPassthrough() throws Exception {
+		// SEP-414: trace context in _meta must survive serialization untouched.
+		Map<String, Object> meta = new HashMap<>();
+		meta.put(McpSchema.MetaKeys.TRACEPARENT, "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01");
+		meta.put(McpSchema.MetaKeys.TRACESTATE, "vendor1=opaqueValue1");
+		meta.put(McpSchema.MetaKeys.BAGGAGE, "userId=alice");
+
+		McpSchema.CallToolRequest request = McpSchema.CallToolRequest.builder("test-tool")
+			.arguments(Map.of("location", "New York"))
+			.meta(meta)
+			.build();
+
+		String value = JSON_MAPPER.writeValueAsString(request);
+
+		assertThatJson(value).when(Option.IGNORING_ARRAY_ORDER)
+			.when(Option.IGNORING_EXTRA_ARRAY_ITEMS)
+			.isObject()
+			.isEqualTo(
+					json("""
+							{"name":"test-tool","arguments":{"location":"New York"},"_meta":{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01","tracestate":"vendor1=opaqueValue1","baggage":"userId=alice"}}"""));
+
+		McpSchema.CallToolRequest deserialized = JSON_MAPPER.readValue(value, McpSchema.CallToolRequest.class);
+
+		assertThat(deserialized.meta())
+			.containsEntry(McpSchema.MetaKeys.TRACEPARENT, "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01")
+			.containsEntry(McpSchema.MetaKeys.TRACESTATE, "vendor1=opaqueValue1")
+			.containsEntry(McpSchema.MetaKeys.BAGGAGE, "userId=alice");
+	}
+
+	@Test
 	void testCallToolRequestBuilderWithJsonArguments() throws Exception {
 		Map<String, Object> meta = new HashMap<>();
 		meta.put("progressToken", "json-builder-789");

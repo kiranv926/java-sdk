@@ -160,6 +160,58 @@ public final class McpSchema {
 
 	}
 
+	// ---------------------------
+	// Reserved _meta Keys
+	// ---------------------------
+	/**
+	 * Reserved keys in the {@code _meta} field of MCP requests, notifications and
+	 * results.
+	 *
+	 * <p>
+	 * The MCP specification reserves the unprefixed {@code _meta} keys
+	 * {@code traceparent}, {@code tracestate} and {@code baggage} for distributed trace
+	 * context propagation, as an explicit exception to the usual key prefixing convention
+	 * (<a href="https://modelcontextprotocol.io/community/sep/guidelines">SEP
+	 * process</a>, <a href="https://modelcontextprotocol.io/seps/414-request-meta">
+	 * SEP-414</a>). The SDK does not interpret these keys - {@code _meta} passes through
+	 * untouched on every transport, including STDIO where HTTP headers are unavailable -
+	 * so applications and observability instrumentations can use them to carry
+	 * OpenTelemetry trace context across MCP boundaries.
+	 */
+	public static final class MetaKeys {
+
+		/**
+		 * Reserved {@code _meta} key carrying the incoming trace context in the
+		 * <a href="https://www.w3.org/TR/trace-context/#traceparent-header">W3C Trace
+		 * Context {@code traceparent}</a> format, per
+		 * <a href="https://modelcontextprotocol.io/seps/414-request-meta">SEP-414</a>.
+		 */
+		public static final String TRACEPARENT = "traceparent";
+
+		/**
+		 * Reserved {@code _meta} key carrying vendor-specific trace information in the
+		 * <a href="https://www.w3.org/TR/trace-context/#tracestate-header">W3C Trace
+		 * Context {@code tracestate}</a> format, per
+		 * <a href="https://modelcontextprotocol.io/seps/414-request-meta">SEP-414</a>.
+		 */
+		public static final String TRACESTATE = "tracestate";
+
+		/**
+		 * Reserved {@code _meta} key carrying user-defined correlation properties in the
+		 * <a href="https://www.w3.org/TR/baggage/">W3C Baggage</a> format, per
+		 * <a href="https://modelcontextprotocol.io/seps/414-request-meta">SEP-414</a>.
+		 */
+		public static final String BAGGAGE = "baggage";
+
+		/**
+		 * Reserved {@code _meta} key carrying the progress token used to associate
+		 * {@code notifications/progress} messages with the originating request.
+		 * @see ProgressNotification
+		 */
+		public static final String PROGRESS_TOKEN = "progressToken";
+
+	}
+
 	/**
 	 * Base interface for MCP objects that include optional metadata in the `_meta` field.
 	 */
@@ -178,8 +230,8 @@ public final class McpSchema {
 	public interface Request extends Meta {
 
 		default Object progressToken() {
-			if (meta() != null && meta().containsKey("progressToken")) {
-				return meta().get("progressToken");
+			if (meta() != null && meta().containsKey(MetaKeys.PROGRESS_TOKEN)) {
+				return meta().get(MetaKeys.PROGRESS_TOKEN);
 			}
 			return null;
 		}
@@ -3172,7 +3224,7 @@ public final class McpSchema {
 				if (this.meta == null) {
 					this.meta = new HashMap<>();
 				}
-				this.meta.put("progressToken", progressToken);
+				this.meta.put(MetaKeys.PROGRESS_TOKEN, progressToken);
 				return this;
 			}
 
@@ -3704,7 +3756,7 @@ public final class McpSchema {
 				if (this.meta == null) {
 					this.meta = new HashMap<>();
 				}
-				this.meta.put("progressToken", progressToken);
+				this.meta.put(MetaKeys.PROGRESS_TOKEN, progressToken);
 				return this;
 			}
 
@@ -4888,7 +4940,7 @@ public final class McpSchema {
 				if (this.meta == null) {
 					this.meta = new HashMap<>();
 				}
-				this.meta.put("progressToken", progressToken);
+				this.meta.put(MetaKeys.PROGRESS_TOKEN, progressToken);
 				return this;
 			}
 
@@ -4991,7 +5043,7 @@ public final class McpSchema {
 				if (this.meta == null) {
 					this.meta = new HashMap<>();
 				}
-				this.meta.put("progressToken", progressToken);
+				this.meta.put(MetaKeys.PROGRESS_TOKEN, progressToken);
 				return this;
 			}
 
