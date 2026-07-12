@@ -1,0 +1,2 @@
+/users/{userId}/posts/{postId}
+/users/alice/posts/42

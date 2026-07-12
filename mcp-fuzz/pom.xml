@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>io.modelcontextprotocol.sdk</groupId>
+		<artifactId>mcp-parent</artifactId>
+		<version>2.0.1-SNAPSHOT</version>
+	</parent>
+	<artifactId>mcp-fuzz</artifactId>
+	<packaging>jar</packaging>
+	<name>Java MCP SDK Fuzz Harnesses</name>
+	<description>Jazzer-based fuzz-testing harnesses for the Java MCP SDK. Security-hardening
+		coverage for the parser / deserialization attack surface. This module is never published
+		and is intentionally isolated on JUnit 5 because jazzer-junit is not yet JUnit 6
+		compatible (see the module README for the rationale).</description>
+	<url>https://github.com/modelcontextprotocol/java-sdk</url>
+
+	<scm>
+		<url>https://github.com/modelcontextprotocol/java-sdk</url>
+		<connection>scm:git:git://github.com/modelcontextprotocol/java-sdk.git</connection>
+		<developerConnection>scm:git:ssh://git@github.com/modelcontextprotocol/java-sdk.git</developerConnection>
+	</scm>
+
+	<properties>
+		<!-- Never deploy this test-only module. -->
+		<maven.deploy.skip>true</maven.deploy.skip>
+
+		<!--
+			jazzer-junit (0.30.0, the latest release) targets JUnit Jupiter / Platform 5.x and is
+			NOT compatible with JUnit 6 (which the rest of the reactor uses via the parent's
+			junit.version=6.0.2). We therefore pin JUnit 5 locally, so the fuzzing dependency is
+			fully quarantined inside this module and cannot perturb the JUnit 6 test suites in
+			mcp-core / mcp-json-jackson3. See README.md in this module.
+		-->
+		<jazzer.version>0.30.0</jazzer.version>
+		<junit5.version>5.11.4</junit5.version>
+	</properties>
+
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>org.junit</groupId>
+				<artifactId>junit-bom</artifactId>
+				<version>${junit5.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
+
+	<dependencies>
+		<!-- Systems under test -->
+		<dependency>
+			<groupId>io.modelcontextprotocol.sdk</groupId>
+			<artifactId>mcp-core</artifactId>
+			<version>2.0.1-SNAPSHOT</version>
+		</dependency>
+		<dependency>
+			<groupId>io.modelcontextprotocol.sdk</groupId>
+			<artifactId>mcp-json-jackson3</artifactId>
+			<version>2.0.1-SNAPSHOT</version>
+		</dependency>
+
+		<!-- Fuzzing engine + JUnit 5 integration (@FuzzTest). -->
+		<dependency>
+			<groupId>com.code-intelligence</groupId>
+			<artifactId>jazzer-junit</artifactId>
+			<version>${jazzer.version}</version>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- JUnit 5 (pinned via junit-bom above); overrides jazzer's transitive 5.9.0. -->
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.platform</groupId>
+			<artifactId>junit-platform-launcher</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>org.assertj</groupId>
+			<artifactId>assertj-core</artifactId>
+			<version>${assert4j.version}</version>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<!--
+						Override the parent argLine: this module has no Mockito dependency, so the
+						parent's "-javaagent:${org.mockito:mockito-core:jar}" would fail to resolve.
+					-->
+					<argLine>${surefireArgLine}</argLine>
+				</configuration>
+			</plugin>
+		</plugins>
+	</build>
+
+</project>

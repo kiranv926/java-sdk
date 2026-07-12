@@ -110,6 +110,7 @@
 		<module>mcp-json-jackson3</module>
 		<module>mcp-test</module>
 		<module>conformance-tests</module>
+		<module>mcp-fuzz</module>
 	</modules>
 
 	<build>
@@ -330,7 +331,7 @@
 						<configuration>
 							<publishingServerId>central</publishingServerId>
 							<excludeArtifacts>
-								mcp-parent,conformance-tests,client-jdk-http-client,client-spring-http-client,server-servlet
+								mcp-parent,conformance-tests,client-jdk-http-client,client-spring-http-client,server-servlet,mcp-fuzz
 							</excludeArtifacts>
 							<autoPublish>true</autoPublish>
 						</configuration>
