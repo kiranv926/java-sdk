@@ -749,6 +749,11 @@ class HttpServletStatelessIntegrationTests {
 				callToolRequest);
 
 		MockHttpServletRequest request = new MockHttpServletRequest("POST", CUSTOM_MESSAGE_ENDPOINT);
+		// The transport now processes requests on an async servlet dispatch. Spring's
+		// mock
+		// request disables async by default, so enable it explicitly (real containers
+		// honour @WebServlet(asyncSupported = true)).
+		request.setAsyncSupported(true);
 		MockHttpServletResponse response = new MockHttpServletResponse();
 
 		byte[] content = JSON_MAPPER.writeValueAsBytes(jsonrpcRequest);
@@ -816,6 +821,11 @@ class HttpServletStatelessIntegrationTests {
 				callToolRequest);
 
 		MockHttpServletRequest request = new MockHttpServletRequest("POST", CUSTOM_MESSAGE_ENDPOINT);
+		// The transport now processes requests on an async servlet dispatch. Spring's
+		// mock
+		// request disables async by default, so enable it explicitly (real containers
+		// honour @WebServlet(asyncSupported = true)).
+		request.setAsyncSupported(true);
 		MockHttpServletResponse response = new MockHttpServletResponse();
 
 		byte[] content = JSON_MAPPER.writeValueAsBytes(jsonrpcRequest);
